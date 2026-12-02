@@ -78,6 +78,8 @@ The original application bundle is not modified.
    git submodule update --init --depth 1
    ```
 
+   For Android builds, follow the [Android SDL preparation step](dev-docs/building.md#android-1).
+
 2. **Boost is required but not committed** (upstream `.gitignore` also ignores
    `/vendor/boost`). Download Boost (1.81 tested) and unpack it so that
    `vendor/boost/` contains the Boost headers, e.g.:

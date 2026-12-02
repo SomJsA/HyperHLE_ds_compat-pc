@@ -68,6 +68,19 @@ touchHLE can also be dynamically linked (which means instead of using the bundle
 
 ### Android
 
+This fork uses SDL 2.26.4 from the public upstream repository. After
+initializing the submodules, restore the tested Android thread-stack
+configuration from the repository root and check the resulting source tree.
+
+```sh
+git -C vendor/SDL apply --index ../../tools/patches/sdl-android-thread-stack.patch
+git -C vendor/SDL write-tree
+```
+
+The expected tree is `d1328c4e832ff692b3e39bff6aedb5b644d9696f`. The patch
+raises the Java SDL thread stack to 16 MiB for nested guest emulation. The
+desktop build uses the bundled rust-sdl2 sources.
+
 #### With Android Studio
 
 Open/import `android` project folder, click on build, then run
