@@ -187,6 +187,12 @@ jobs:
       with:
         submodules: recursive
 
+    - name: Restore the tested Android SDL stack configuration
+      shell: bash
+      run: |
+        git -C vendor/SDL apply --index ../../tools/patches/sdl-android-thread-stack.patch
+        test "$(git -C vendor/SDL write-tree)" = d1328c4e832ff692b3e39bff6aedb5b644d9696f
+
     - name: Cache Rust build artifacts
       uses: actions/cache@main
       with:

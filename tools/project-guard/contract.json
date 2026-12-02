@@ -61,11 +61,12 @@
   ],
   "platform_submodule_overrides": {
     "pc": {
-      "vendor/dynarmic": "4c0b798b5380f508649a57f4a4e16b224f885290"
+      "vendor/dynarmic": "4c0b798b5380f508649a57f4a4e16b224f885290",
+      "vendor/SDL": "07d0f51fa292895443f563f0cbde4cb3802d87fa"
     }
   },
   "platform_submodule_override_reason": {
-    "pc": "4c0b798b exposes a bounded ARM/Thumb translation prewarm API on top of the existing 4a145d38 Win64 exception callback ABI fix; it does not change Android/third-party pins or guest semantics. The PC cold-first-shot fix uses this API for immutable first-combat addresses and keeps it opt-out via TOUCHHLE_DS_PC_JIT_PREWARM=0. Normal game integration and the controlled cold-shot evidence are separately recorded; they are not implied by this source contract."
+    "pc": "4c0b798b exposes a bounded ARM/Thumb translation prewarm API on top of the existing 4a145d38 Win64 exception callback ABI fix; it does not change Android/third-party pins or guest semantics. The PC cold-first-shot fix uses this API for immutable first-combat addresses and keeps it opt-out via TOUCHHLE_DS_PC_JIT_PREWARM=0. Normal game integration and the controlled cold-shot evidence are separately recorded; they are not implied by this source contract. The PC source pins public SDL 2.26.4; the Android workflow in this tree reconstructs and verifies its separate SDL tree with the tracked patch."
   },
   "pc_font_resource_sha256": {
     "res/overlay/TitleChinese.ttf": "c14c692b526830a48bfa7d946afb3beb350f078abad3cd67d245877fed52b751",
