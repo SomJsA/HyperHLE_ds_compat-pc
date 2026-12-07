@@ -48,6 +48,7 @@ mod ds_frontend_trace;
 mod ds_game_clock;
 mod ds_shader_opening_fog;
 mod ds_shader_projection;
+mod ds_arbitrary_aspect;
 mod ds_qte_geometry;
 mod ds_pointer;
 mod ds_subtitle_overlay;

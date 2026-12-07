@@ -1595,6 +1595,7 @@ impl Environment {
         crate::ds_game_clock::prime(&mut self);
         crate::ds_shader_opening_fog::prime(&mut self);
         crate::ds_shader_projection::prime(&mut self);
+        crate::ds_arbitrary_aspect::prime(&mut self);
         crate::ds_guest_skin_probe::prime(&mut self);
         crate::frameworks::opengles::ds_test_assist::prime(&mut self);
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1871,6 +1872,7 @@ impl Environment {
                 || crate::ds_qte_geometry::handle_breakpoint(self)
                 || crate::ds_game_clock::handle_breakpoint(self)
                 || crate::ds_shader_projection::handle_breakpoint(self)
+                || crate::ds_arbitrary_aspect::handle_breakpoint(self)
                 || crate::ds_frontend_trace::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self)
                 || crate::ds_objective_overlay::handle_breakpoint(self)
