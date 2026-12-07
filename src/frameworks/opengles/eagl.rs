@@ -2270,7 +2270,7 @@ unsafe fn present_renderbuffer(env: &mut Environment, renderbuffer: GLuint, this
     // generic iPad compensation adds an extra half-turn to an already
     // oriented frame, separating the visible buttons from their touch areas.
     let deadspace_tablet_self_rotates = env.bundle.bundle_identifier() == "com.ea.deadspace.ipad.bv"
-        && env.bundle.bundle_version() == "1.0.3";
+        && matches!(env.bundle.bundle_version(), "1.0.3" | "1.3.11");
     // On the verified 1.3.11 frontend, the registration question already
     // uses the same orientation as its touch coordinates. Core Animation
     // presents it upright. Keep the direct present transform in sync there.
