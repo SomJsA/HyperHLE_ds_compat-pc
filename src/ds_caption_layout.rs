@@ -2,10 +2,22 @@
 pub(crate) struct Plan { pub size:f32, pub pages:Vec<String> }
 fn closing(c:char)->bool {"，。！？；：、…）》」』】,.!?;:)".contains(c)}
 fn units(text:&str)->Vec<String>{
+    let chars:Vec<char>=text.chars().collect();
     let mut units:Vec<String>=Vec::new();
-    for c in text.chars(){
+    let mut i=0;
+    while i<chars.len(){
+        let c=chars[i];
+        if c=='\n'{units.push("\n".into());i+=1;continue;}
+        if c.is_ascii_alphanumeric()||c=='_'||c=='\''||c=='-'{
+            let mut word=String::new();
+            while i<chars.len()&&(chars[i].is_ascii_alphanumeric()||chars[i]=='_'||chars[i]=='\''||chars[i]=='-'){word.push(chars[i]);i+=1;}
+            while i<chars.len()&&closing(chars[i]){word.push(chars[i]);i+=1;}
+            units.push(word);
+            continue;
+        }
         if closing(c)&&units.last().is_some_and(|s|s!="\n"){units.last_mut().unwrap().push(c);}
         else{units.push(c.to_string());}
+        i+=1;
     }
     units
 }
@@ -14,7 +26,15 @@ pub(crate) fn wrap(text:&str,width:f32,measure:impl Fn(&str)->f32)->Vec<String>{
     for unit in units(text) {
         if unit=="\n"{out.push(std::mem::take(&mut line));continue;}
         if !line.is_empty()&&measure(&format!("{line}{unit}"))>width {out.push(std::mem::take(&mut line));}
-        line.push_str(&unit);
+        if line.is_empty()&&measure(&unit)>width {
+            let mut chunk=String::new();
+            for ch in unit.chars(){
+                let candidate=format!("{chunk}{ch}");
+                if !chunk.is_empty()&&measure(&candidate)>width {out.push(std::mem::take(&mut chunk));}
+                chunk.push(ch);
+            }
+            line=chunk;
+        } else {line.push_str(&unit);}
     }
     if !line.is_empty()||out.is_empty(){out.push(line);}out
 }
@@ -70,4 +90,16 @@ pub(crate) fn page_at(pages:&[String],elapsed:u32,total:u32)->usize{
         let lines=wrap("注意，前方。",3.,|s|s.chars().count() as f32);
         assert_eq!(lines.concat(),"注意，前方。");assert!(lines.iter().all(|s|!s.starts_with(['，','。'])));
     }
+    #[test]fn ascii_words_are_not_split_mid_word(){
+        let lines=wrap("jump.",5.,|s|s.chars().count() as f32);
+        assert_eq!(lines,vec!["jump."]);
+        let lines=wrap("They jump.",5.,|s|s.chars().count() as f32);
+        assert_eq!(lines.concat(),"They jump.");
+        assert!(!lines.iter().any(|s|s=="j"||s=="ump."));
+    }
+    #[test]fn overlong_ascii_token_falls_back_without_loss(){
+        let lines=wrap("jump.",4.,|s|s.chars().count() as f32);
+        assert_eq!(lines.concat(),"jump.");
+    }
+
 }
