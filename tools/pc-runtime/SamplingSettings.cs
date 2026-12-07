@@ -10,6 +10,26 @@ namespace DeadSpaceBootstrap
         private const string AutomaticRenderScale = "屏幕匹配（启动时识别）";
         private readonly Label renderResolutionSummary = new Label();
         private bool AutomaticRenderSelected { get { return DeadSpaceUi.UiLanguage.EquivalentLabel(Convert.ToString(scaleHack.SelectedItem),AutomaticRenderScale); } }
+        private readonly RadioButton modeNative = new RadioButton();
+        private readonly RadioButton modeSmart = new RadioButton();
+        private readonly RadioButton modeCustom = new RadioButton();
+        private int SmartReferenceHeight(string output)
+        {
+            if (!String.IsNullOrEmpty(output))
+            {
+                string[] parts = output.Split('x');
+                int height;
+                if (parts.Length == 2 && Int32.TryParse(parts[1], out height) && height > 0) return height;
+            }
+            if (detectedHardware.Height > 0) return detectedHardware.Height;
+            throw new InvalidOperationException("无法确定目标输出高度。");
+        }
+        private int ResolvedRenderScale()
+        {
+            if (resolutionMode == "native") return 1;
+            if (resolutionMode == "smart") return AutomaticScaleForResource(SmartReferenceHeight(SelectedOutputSize()));
+            return SelectedRenderScale();
+        }
         private bool LegacyIpaResolution { get { return resourceProfile != null && resourceProfile.Id != "current"; } }
         private bool IpadGuestResolution { get { return resourceProfile != null && resourceProfile.Id.StartsWith("ipad-", StringComparison.OrdinalIgnoreCase); } }
         private int ResourceRenderScaleCap { get { return 32; } }
@@ -30,6 +50,38 @@ namespace DeadSpaceBootstrap
             if (output != null) return Int32.Parse(output.Split('x')[1], CultureInfo.InvariantCulture);
             throw new InvalidOperationException("未识别物理屏幕高度，请先选择输出分辨率。");
         }
+        private void BuildResolutionModeOptions(Panel page)
+        {
+            int y = 1060;
+            var heading = new Label { Text = "分辨率模式（互斥）", AutoSize = false };
+            heading.SetBounds(30, y, 300, 24);
+            page.Controls.Add(heading);
+            RadioButton[] buttons = { modeNative, modeSmart, modeCustom };
+            string[] labels = { "原味分辨率（稳定，原生画幅 1×）", "智能分辨率（推荐，按目标输出）", "自定义分辨率（手动输出与倍率）" };
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                buttons[i].Text = labels[i];
+                buttons[i].SetBounds(30, y + 28 + i * 28, 520, 24);
+                if (i == 0) buttons[i].Checked = resolutionMode == "native";
+                if (i == 1) buttons[i].Checked = resolutionMode == "smart";
+                if (i == 2) buttons[i].Checked = resolutionMode == "custom";
+                int index = i;
+                buttons[i].CheckedChanged += delegate
+                {
+                    if (!buttons[index].Checked) return;
+                    resolutionMode = index == 0 ? "native" : index == 1 ? "smart" : "custom";
+                    ApplyResolutionModeUi();
+                    RefreshRenderResolutionSummary();
+                };
+                page.Controls.Add(buttons[i]);
+            }
+            ApplyResolutionModeUi();
+            page.AutoScrollMinSize = new Size(page.AutoScrollMinSize.Width, Math.Max(page.AutoScrollMinSize.Height, y + 120));
+        }
+        private void ApplyResolutionModeUi()
+        {
+            scaleHack.Enabled = resolutionMode == "custom";
+        }
         private void BuildRenderResolutionSummary(Panel page)
         {
             // Keep the independent display controls and resolved result visible when advanced quality controls fold.
@@ -42,6 +94,7 @@ namespace DeadSpaceBootstrap
             scaleHack.DropDownWidth = 420;
             scaleHack.SelectedIndexChanged += delegate { RefreshRenderResolutionSummary(); };
             displayResolution.SelectedIndexChanged += delegate { RefreshRenderResolutionSummary(); };
+            BuildResolutionModeOptions(page);
             RefreshRenderResolutionSummary();
         }
         private void RefreshRenderResolutionSummary()
@@ -49,7 +102,7 @@ namespace DeadSpaceBootstrap
             if (scaleHack.SelectedIndex < 0) return;
             try {
                 int height = RenderReferenceHeight(), native = AutomaticScaleForResource(height);
-                int actual = SelectedRenderScale(); string output = SelectedOutputSize();
+                int actual = ResolvedRenderScale(); string output = SelectedOutputSize();
                 string legacyNote = IpadGuestResolution ? (DeadSpaceUi.UiLanguage.English ? "\r\niPad guest size follows the original 768×1024 base; 8x is 6144×8192 and may require substantial VRAM." : "\r\niPad 客体按原始 768×1024 基准计算；8×为 6144×8192，可能需要大量显存。") : LegacyIpaResolution ? (DeadSpaceUi.UiLanguage.English ? "\r\nLegacy phone guest size follows its original 320×480 base; 8x is 2560×3840." : "\r\n旧手机 IPA 客体按原始 320×480 基准计算；8×为 2560×3840。") : "";
                 renderResolutionSummary.Text = "屏幕匹配：" + ResourceRenderSize(native) + "（底分 " + native + "×；屏幕高度 " + height + "）\r\n当前内部："
                     + ResourceRenderSize(actual) + " · 输出：" + (output == null ? "跟随内部" : output.Replace("x", " × "))

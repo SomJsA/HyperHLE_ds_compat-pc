@@ -117,6 +117,8 @@ namespace DeadSpaceBootstrap
         // Default false keeps the accepted 3:2 path; the runtime additionally
         // verifies the IPA bundle/version and the whole original function.
         private bool arbitraryAspect;
+        // One effective resolution mode: native | smart | custom.
+        private string resolutionMode = "smart";
 
         public LauncherForm() : this(AppDomain.CurrentDomain.BaseDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DisplayHardware.Detect()) { }
@@ -378,6 +380,10 @@ namespace DeadSpaceBootstrap
             SetCombo(windowMode, Get(values, "window_mode", "无边框全屏"));
             SetCombo(saveMode, Get(values, "save_mode", "文档（当前用户）"));
             arbitraryAspect = Get(values, "arbitrary_aspect", "0") == "1";
+            string savedMode = Get(values, "resolution_mode", "");
+            if (savedMode == "native" || savedMode == "smart" || savedMode == "custom") resolutionMode = savedMode;
+            else if (!values.ContainsKey("scale")) resolutionMode = "smart";
+            else resolutionMode = arbitraryAspect ? "smart" : "custom";
             bool manualDiagnosticPolicy=Get(values,"diagnostic_defaults_policy","")=="manual-f7-20261107";
             playDiagnostics.Checked=manualDiagnosticPolicy && Get(values,"play_diagnostics","0")=="1";
             int detail;diagnosticDetail.SelectedIndex=Int32.TryParse(Get(values,"diagnostic_detail","2"),out detail)&&detail>=0&&detail<=2?detail:2;
@@ -479,6 +485,7 @@ namespace DeadSpaceBootstrap
                 "hardware_defaults_version=4",
                 "scale=" + scaleHack.SelectedItem,
                 "display_resolution=" + displayResolution.SelectedItem,
+                "resolution_mode=" + resolutionMode,
                 "window_mode=" + windowMode.SelectedItem,
                 "save_mode=" + saveMode.SelectedItem,
                 "input_mode=" + inputMode.SelectedItem,
@@ -591,11 +598,11 @@ namespace DeadSpaceBootstrap
                 {
                     // Keep the launcher alive so the redirected child pipes stay
                     // open; close when the test game exits.
-                    var watcher = new System.Threading.Thread(delegate
+                    var watcher = new System.Threading.Thread(new System.Threading.ThreadStart(delegate
                     {
                         try { gameProcess.WaitForExit(); } catch (InvalidOperationException) { }
                         try { BeginInvoke(new Action(Close)); } catch (InvalidOperationException) { }
-                    });
+                    }));
                     watcher.IsBackground = true;
                     watcher.Start();
                     return;
@@ -664,16 +671,30 @@ namespace DeadSpaceBootstrap
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_PERF_TRACE",superMonitor.Checked ? "1" : null);
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_RUN_ID",Path.GetFileName(baseDir.TrimEnd(Path.DirectorySeparatorChar)) + ":" + RuntimeBuildTag());
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_KEY_BINDINGS", ConfigurationFile("DeadSpace-Keys.ini"));
-            int renderScale; string outputSize;
-            try { renderScale = SelectedRenderScale(); outputSize = SelectedOutputSize(); }
+            int renderScale; string outputSize; bool followOutput = false;
+            try { outputSize = SelectedOutputSize(); }
             catch (InvalidOperationException error) { status.Text = error.Message; return; }
+            if (resolutionMode == "native")
+            {
+                renderScale = 1;
+            }
+            else if (resolutionMode == "smart")
+            {
+                renderScale = AutomaticScaleForResource(SmartReferenceHeight(outputSize));
+                followOutput = resourceProfile != null && resourceProfile.Id == "current";
+            }
+            else
+            {
+                renderScale = SelectedRenderScale();
+                followOutput = arbitraryAspect && resourceProfile != null && resourceProfile.Id == "current";
+            }
             // The startup opt-in derives the guest portrait extent from the
             // actual selected output pixels (base short side 320), so the
             // drawable, projection and input mapping all follow the real
             // display aspect instead of a ratio table. Null output keeps the
             // original 3:2 internal path.
             string aspectScreenSize = null;
-            if (arbitraryAspect && outputSize != null)
+            if (followOutput && outputSize != null)
             {
                 string[] aspectParts = outputSize.Split('x');
                 int aspectWidth, aspectHeight;
@@ -973,7 +994,7 @@ namespace DeadSpaceBootstrap
                     info.EnvironmentVariables["LC_ALL"] = selectedTextLanguage.PreferredLanguages.Split(',')[0];
                 }
                 info.Arguments = args.ToString();
-                info.EnvironmentVariables["TOUCHHLE_DS_ARBITRARY_ASPECT"] = arbitraryAspect ? "1" : "0";
+                info.EnvironmentVariables["TOUCHHLE_DS_ARBITRARY_ASPECT"] = followOutput ? "1" : "0";
                 info.EnvironmentVariables["TOUCHHLE_DS_CONFIRM_QUIT"] = confirmQuit.Checked ? "1" : "0";
                 info.EnvironmentVariables["TOUCHHLE_DS_LAUNCHER_PATH"] = Application.ExecutablePath;
                 if (!testLaunch) PrepareDefaultOptimizationEnvironment(info);
