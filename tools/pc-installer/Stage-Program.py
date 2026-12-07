@@ -40,10 +40,12 @@ def main() -> int:
     parser.add_argument("--repo", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--implementation-commit", required=True)
+    parser.add_argument("--native-implementation-commit", help="Source commit of a separately built native runtime")
     parser.add_argument("--release-label", default="R4.9-pre")
     parser.add_argument("--release-date", default="20261115")
     parser.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
+    native_commit = args.native_implementation_commit or args.implementation_commit
     release_label = args.release_label.strip()
     if not release_label or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-" for ch in release_label):
         raise ValueError("Invalid release label")
@@ -241,15 +243,15 @@ def main() -> int:
     for sibling_key in ("native_pdb_guid", "native_pdb_age"):
         build_info.pop(sibling_key, None)
     build_info.update(
-        native_build_head=args.implementation_commit,
+        native_build_head=native_commit,
         native_source_provenance="Staged runtime and PDB from the supplied implementation commit.",
         installer_implementation_commit=args.implementation_commit,
         native_pdb_sha256=sha(output / "Game/touchHLE.pdb"),
         source_sha256=source_hashes,
         implementation_commit=args.implementation_commit,
-        native_implementation_commit=args.implementation_commit,
+        native_implementation_commit=native_commit,
         launcher_implementation_commit=args.implementation_commit,
-        native_code_commit=args.implementation_commit,
+        native_code_commit=native_commit,
         distribution_id=output.name,
         release_tag=release_tag,
         revision=release_label,
@@ -272,9 +274,9 @@ def main() -> int:
 
     manifest.update(
         implementation_commit=args.implementation_commit,
-        native_implementation_commit=args.implementation_commit,
+        native_implementation_commit=native_commit,
         launcher_implementation_commit=args.implementation_commit,
-        native_code_commit=args.implementation_commit,
+        native_code_commit=native_commit,
         distribution_id=output.name,
         release_tag=release_tag,
         revision=release_label,
