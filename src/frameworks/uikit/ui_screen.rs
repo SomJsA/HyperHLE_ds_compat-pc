@@ -15,6 +15,23 @@ pub struct State {
 }
 
 fn screen_size_for_current_orientation(env: &mut crate::Environment) -> (u32, u32) {
+    // Opt-in arbitrary-aspect experiment: report the requested effective
+    // portrait extent to the guest so its EAGL view (and therefore the EAGL
+    // drawable, the guest viewport and the camera aspect) follows the host's
+    // actual drawable instead of the fixed 320x480 device profile. Exact
+    // original 1.3.34 only; the default path is unchanged.
+    if let Some((width, height)) = crate::ds_arbitrary_aspect::requested_screen(env) {
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        REPORTED.call_once(|| {
+            log!(
+                "[DSaspect] UIScreen bounds report requested {}x{} points",
+                width,
+                height
+            );
+        });
+        return (width, height);
+    }
+
     let (portrait_width, portrait_height) = env.window().device_family().portrait_size();
 
     if std::env::var_os("TOUCHHLE_LANDSCAPE_UISCREEN_BOUNDS").is_some() {

@@ -5508,6 +5508,13 @@ impl Window {
             }
         }
         if self.host_screen_size.is_some() {
+            // The arbitrary-aspect experiment keeps the device's real
+            // contents scale so the guest lays its UI out exactly like the
+            // default 320x480 run; the only difference is the requested
+            // portrait extent.
+            if crate::ds_arbitrary_aspect::enabled() {
+                return self.device_family.scale_factor();
+            }
             1.0
         } else {
             self.device_family.scale_factor()
