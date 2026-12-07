@@ -613,8 +613,8 @@ namespace DeadSpaceBootstrap
                 UpdateMarkerStatus();
                 return;
             }
-            if (!String.IsNullOrEmpty(directIpaSource) &&
-                File.Exists(directIpaSource))
+            if ((!String.IsNullOrEmpty(directIpaSource) && File.Exists(directIpaSource)) ||
+                ConfiguredLaunchIpa() != null)
             {
                 UpdateMarkerStatus();
                 return;
@@ -890,6 +890,16 @@ namespace DeadSpaceBootstrap
             return System.IO.Path.GetFullPath(value);
         }
 
+        private string ConfiguredLaunchIpa()
+        {
+            // LoadSettings already fingerprints a configured IPA through ApplyResourceCompatibility.
+            if (resourceProfile == null || !resourceProfile.Adapted || !File.Exists(loadedResourceIpa))
+                return null;
+            string selected = DistributionLayout.ResolveIpa(baseDir, ipaPath.Text);
+            return String.Equals(selected, loadedResourceIpa, StringComparison.OrdinalIgnoreCase)
+                ? selected : null;
+        }
+
         private void UpdateMarkerStatus()
         {
             if (!String.IsNullOrEmpty(installedMarkerRoot))
@@ -905,8 +915,16 @@ namespace DeadSpaceBootstrap
                     "已选择 IPA 安装源：" + directIpaSource +
                     "\r\n点击“安装游戏资源”复制到选定安装位置。";
             else
-                markerStatus.Text =
-                    "尚未安装游戏资源。选择 marker 或 IPA；也可把 marker 放在启动器同目录。";
+            {
+                string configuredIpa = ConfiguredLaunchIpa();
+                if (configuredIpa == null)
+                    markerStatus.Text =
+                        "尚未安装游戏资源。选择 marker 或 IPA；也可把 marker 放在启动器同目录。";
+                else
+                    markerStatus.Text = (DeadSpaceUi.UiLanguage.English
+                        ? "Ready to play from the configured IPA: "
+                        : "可直接启动已配置的 IPA：") + configuredIpa;
+            }
         }
     }
 }
