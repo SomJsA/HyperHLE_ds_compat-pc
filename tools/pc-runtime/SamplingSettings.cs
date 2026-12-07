@@ -24,11 +24,36 @@ namespace DeadSpaceBootstrap
             if (detectedHardware.Height > 0) return detectedHardware.Height;
             throw new InvalidOperationException("无法确定目标输出高度。");
         }
-        private int ResolvedRenderScale()
+        private readonly CheckBox customFollowOutput = new CheckBox();
+        private void ResolveResolution(out string outputSize, out int renderScale, out bool followOutput)
         {
-            if (resolutionMode == "native") return 1;
-            if (resolutionMode == "smart") return AutomaticScaleForResource(SmartReferenceHeight(SelectedOutputSize()));
-            return SelectedRenderScale();
+            outputSize = SelectedOutputSize();
+            followOutput = false;
+            if (resolutionMode == "native") renderScale = 1;
+            else if (resolutionMode == "smart")
+            {
+                renderScale = AutomaticScaleForResource(SmartReferenceHeight(outputSize));
+                followOutput = resourceProfile != null && resourceProfile.Id == "current";
+            }
+            else
+            {
+                renderScale = SelectedRenderScale();
+                followOutput = arbitraryAspect && resourceProfile != null && resourceProfile.Id == "current";
+            }
+        }
+        private string ResolvedInternalSize(int scale, string outputSize, bool followOutput)
+        {
+            if (followOutput && !String.IsNullOrEmpty(outputSize))
+            {
+                string[] parts = outputSize.Split('x');
+                int width, height;
+                if (parts.Length == 2 && Int32.TryParse(parts[0], out width) && Int32.TryParse(parts[1], out height) && width > 0 && height > 0)
+                {
+                    int portrait = (int)Math.Round(320.0 * width / height);
+                    return checked(scale * portrait) + " x " + checked(scale * PcRenderResolution.BaseHeight);
+                }
+            }
+            return ResourceRenderSize(scale);
         }
         private bool LegacyIpaResolution { get { return resourceProfile != null && resourceProfile.Id != "current"; } }
         private bool IpadGuestResolution { get { return resourceProfile != null && resourceProfile.Id.StartsWith("ipad-", StringComparison.OrdinalIgnoreCase); } }
@@ -57,7 +82,7 @@ namespace DeadSpaceBootstrap
             heading.SetBounds(30, y, 300, 24);
             page.Controls.Add(heading);
             RadioButton[] buttons = { modeNative, modeSmart, modeCustom };
-            string[] labels = { "原味分辨率（稳定，原生画幅 1×）", "智能分辨率（推荐，按目标输出）", "自定义分辨率（手动输出与倍率）" };
+            string[] labels = { "\u539f\u5473\u5206\u8fa8\u7387\uff08\u7a33\u5b9a\uff0c\u539f\u751f\u753b\u5e45 1\u00d7\uff09", "\u667a\u80fd\u5206\u8fa8\u7387\uff08\u63a8\u8350\uff0c\u6309\u76ee\u6807\u8f93\u51fa\uff09", "\u81ea\u5b9a\u4e49\u5206\u8fa8\u7387\uff08\u624b\u52a8\u8f93\u51fa\u4e0e\u500d\u7387\uff09" };
             for (int i = 0; i < buttons.Length; i++)
             {
                 buttons[i].Text = labels[i];
@@ -75,12 +100,23 @@ namespace DeadSpaceBootstrap
                 };
                 page.Controls.Add(buttons[i]);
             }
+            customFollowOutput.Text = "\u8ddf\u968f\u8f93\u51fa\u753b\u5e45\uff08\u771f\u753b\u5e45\uff09";
+            customFollowOutput.SetBounds(30, y + 28 + 3 * 28 + 6, 420, 24);
+            customFollowOutput.Checked = arbitraryAspect;
+            customFollowOutput.CheckedChanged += delegate
+            {
+                arbitraryAspect = customFollowOutput.Checked;
+                RefreshRenderResolutionSummary();
+            };
+            page.Controls.Add(customFollowOutput);
             ApplyResolutionModeUi();
-            page.AutoScrollMinSize = new Size(page.AutoScrollMinSize.Width, Math.Max(page.AutoScrollMinSize.Height, y + 120));
+            page.AutoScrollMinSize = new Size(page.AutoScrollMinSize.Width, Math.Max(page.AutoScrollMinSize.Height, y + 160));
         }
         private void ApplyResolutionModeUi()
         {
             scaleHack.Enabled = resolutionMode == "custom";
+            customFollowOutput.Visible = resolutionMode == "custom";
+            customFollowOutput.Enabled = resolutionMode == "custom";
         }
         private void BuildRenderResolutionSummary(Panel page)
         {
@@ -101,12 +137,12 @@ namespace DeadSpaceBootstrap
         {
             if (scaleHack.SelectedIndex < 0) return;
             try {
-                int height = RenderReferenceHeight(), native = AutomaticScaleForResource(height);
-                int actual = ResolvedRenderScale(); string output = SelectedOutputSize();
-                string legacyNote = IpadGuestResolution ? (DeadSpaceUi.UiLanguage.English ? "\r\niPad guest size follows the original 768×1024 base; 8x is 6144×8192 and may require substantial VRAM." : "\r\niPad 客体按原始 768×1024 基准计算；8×为 6144×8192，可能需要大量显存。") : LegacyIpaResolution ? (DeadSpaceUi.UiLanguage.English ? "\r\nLegacy phone guest size follows its original 320×480 base; 8x is 2560×3840." : "\r\n旧手机 IPA 客体按原始 320×480 基准计算；8×为 2560×3840。") : "";
-                renderResolutionSummary.Text = "屏幕匹配：" + ResourceRenderSize(native) + "（底分 " + native + "×；屏幕高度 " + height + "）\r\n当前内部："
-                    + ResourceRenderSize(actual) + " · 输出：" + (output == null ? "跟随内部" : output.Replace("x", " × "))
-                    + (AutomaticRenderSelected ? " · 自动" : " · 手动") + legacyNote;
+                string output; int actual; bool follow;
+                ResolveResolution(out output, out actual, out follow);
+                string modeLabel = resolutionMode == "native" ? "\u539f\u5473" : resolutionMode == "smart" ? "\u667a\u80fd" : "\u81ea\u5b9a\u4e49";
+                string legacyNote = IpadGuestResolution ? "\r\niPad \u672c\u4f53\u6309\u539f\u751f 768x1024 \u57fa\u51c6\uff1b\u771f\u753b\u5e45\u4ec5\u5bf9\u539f\u7248 1.3.34 \u542f\u7528\u3002" : LegacyIpaResolution ? "\r\n\u65e7 IPA \u4fdd\u6301\u672c\u7248\u539f\u6bd4\u4f8b\uff1b\u771f\u753b\u5e45\u4ec5\u5bf9\u539f\u7248 1.3.34 \u542f\u7528\u3002" : "";
+                renderResolutionSummary.Text = "\u6a21\u5f0f\uff1a" + modeLabel + " \u00b7 \u8f93\u51fa\uff1a" + (output == null ? "\u8ddf\u968f\u5185\u90e8" : output.Replace("x", " \u00d7 "))
+                    + " \u00b7 \u5185\u90e8\uff1a" + ResolvedInternalSize(actual, output, follow) + " \u00b7 \u500d\u7387\uff1a" + actual + "x" + legacyNote;
             } catch (InvalidOperationException error) { renderResolutionSummary.Text = error.Message; }
         }
         private object RenderResolutionDiagnostic()

@@ -383,7 +383,12 @@ namespace DeadSpaceBootstrap
             string savedMode = Get(values, "resolution_mode", "");
             if (savedMode == "native" || savedMode == "smart" || savedMode == "custom") resolutionMode = savedMode;
             else if (!values.ContainsKey("scale")) resolutionMode = "smart";
-            else resolutionMode = arbitraryAspect ? "smart" : "custom";
+            else
+            {
+                string savedScale = Get(values, "scale", "");
+                bool manualScale = savedScale.Length > 0 && Char.IsDigit(savedScale[0]);
+                resolutionMode = manualScale ? "custom" : "smart";
+            }
             bool manualDiagnosticPolicy=Get(values,"diagnostic_defaults_policy","")=="manual-f7-20261107";
             playDiagnostics.Checked=manualDiagnosticPolicy && Get(values,"play_diagnostics","0")=="1";
             int detail;diagnosticDetail.SelectedIndex=Int32.TryParse(Get(values,"diagnostic_detail","2"),out detail)&&detail>=0&&detail<=2?detail:2;
@@ -486,6 +491,7 @@ namespace DeadSpaceBootstrap
                 "scale=" + scaleHack.SelectedItem,
                 "display_resolution=" + displayResolution.SelectedItem,
                 "resolution_mode=" + resolutionMode,
+                "arbitrary_aspect=" + (arbitraryAspect ? "1" : "0"),
                 "window_mode=" + windowMode.SelectedItem,
                 "save_mode=" + saveMode.SelectedItem,
                 "input_mode=" + inputMode.SelectedItem,
@@ -593,7 +599,7 @@ namespace DeadSpaceBootstrap
             try
             {
                 LaunchGame();
-                File.WriteAllText(Path.Combine(documentsDirectory, "launch-status.txt"), status.Text ?? "");
+                File.WriteAllText(Path.Combine(documentsDirectory, "launch-status.txt"), (status.Text ?? "") + "\n" + (renderResolutionSummary.Text ?? ""));
                 if (gameProcess != null)
                 {
                     // Keep the launcher alive so the redirected child pipes stay
@@ -672,22 +678,8 @@ namespace DeadSpaceBootstrap
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_RUN_ID",Path.GetFileName(baseDir.TrimEnd(Path.DirectorySeparatorChar)) + ":" + RuntimeBuildTag());
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_KEY_BINDINGS", ConfigurationFile("DeadSpace-Keys.ini"));
             int renderScale; string outputSize; bool followOutput = false;
-            try { outputSize = SelectedOutputSize(); }
+            try { ResolveResolution(out outputSize, out renderScale, out followOutput); }
             catch (InvalidOperationException error) { status.Text = error.Message; return; }
-            if (resolutionMode == "native")
-            {
-                renderScale = 1;
-            }
-            else if (resolutionMode == "smart")
-            {
-                renderScale = AutomaticScaleForResource(SmartReferenceHeight(outputSize));
-                followOutput = resourceProfile != null && resourceProfile.Id == "current";
-            }
-            else
-            {
-                renderScale = SelectedRenderScale();
-                followOutput = arbitraryAspect && resourceProfile != null && resourceProfile.Id == "current";
-            }
             // The startup opt-in derives the guest portrait extent from the
             // actual selected output pixels (base short side 320), so the
             // drawable, projection and input mapping all follow the real
