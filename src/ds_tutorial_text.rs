@@ -8,6 +8,43 @@ fn alternate_instruction(toggle:bool,hold:bool,primary:&str)->String {
     let keyboard=if hold {"按住 Space 使用副模式，松开恢复主模式"}else{"按 Space 切换主副模式"};
     format!("键鼠：瞄准时{keyboard}。\n手柄：{}",controller_fire_instruction(toggle,primary))
 }
+/// Keep the catalog language for the shared zero-G card.  The old arm
+/// always rebuilt Chinese, which painted CJK squares into an English card
+/// and hard-coded L3 even though the physical gesture is LT+R3.
+fn zero_g_instruction(original: &str, key: &str, language: &str) -> (String, Vec<String>) {
+    let key_display = if key.eq_ignore_ascii_case("CTRL") { "Ctrl".to_owned() } else { key.to_owned() };
+    let keys = vec!["Shift".into(), "Space".into(), "V".into(), key_display.clone(), "LT".into(), "R3".into()];
+    let language = language.to_ascii_lowercase();
+    if language.starts_with("zh") {
+        (format!("瞄准能落脚的表面，按 Shift + Space、V 或 {}／手柄 LT + R3 进行零重力跳跃。", key_display), keys)
+    } else if language.starts_with("en") {
+        (format!("Aim at a walkable surface, then press Shift+Space, V or {}; on a gamepad hold LT and press R3 for a Zero-G jump.", key_display), keys)
+    } else {
+        // Japanese/other catalogs may already fall back to English, so keep
+        // their effective body verbatim (only correcting a literal L3) and
+        // show the two gamepad caps that are actually bound.
+        (original.replace("L3", "R3"), vec!["LT".into(), "R3".into()])
+    }
+}
+pub(crate) fn icon_keys(id: &str, language: &str) -> Vec<String> {
+    if id == "TUTORIAL_ZERO_G_JUMP_TEXT" && !language.to_ascii_lowercase().starts_with("zh")
+        && !language.to_ascii_lowercase().starts_with("en")
+    {
+        return vec!["LT".into(), "R3".into()];
+    }
+    content(id, "").1
+}
+pub(crate) fn icon_kind_for(id: &str, index: usize, language: &str) -> &'static str {
+    if id == "TUTORIAL_ZERO_G_JUMP_TEXT"
+        && !language.to_ascii_lowercase().starts_with("zh")
+        && !language.to_ascii_lowercase().starts_with("en")
+    {
+        return "pad";
+    }
+    icon_kind(id, index)
+}
+
+
 pub(crate) fn content(id:&str,original:&str)->(String,Vec<String>) {
     let k=|action:&str|crate::window::ds_prompt_key(action);
     let p=|action:&str|match crate::window::ds_prompt_button(action).as_str(){"LS"=>"L3".into(),"RS"=>"R3".into(),other=>other.to_owned()};
@@ -34,7 +71,7 @@ pub(crate) fn content(id:&str,original:&str)->(String,Vec<String>) {
         },
         "TUTORIAL_BENCH_TEXT" | "TUTORIAL_STORE_TEXT" => (format!("靠近设施，按 {}／手柄 {} 打开界面。\n{}",k("interact"),p("interact"),if id.contains("BENCH"){"使用能量节点升级 RIG 和武器。"}else{"购买护服、弹药和能量节点。"}),vec![k("interact"),p("interact")]),
         "TUTORIAL_WEAPON_SELECT_TEXT" => (format!("{} 等离子切割器 / {} 切割锯 / {} 线性枪 / {} 岩石取芯器 / {} 大脉冲。\n手柄 ↑等离子 / →切割锯 / ↓线性枪 / ←岩石；长按任一方向约450ms选大脉冲。",k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5")),vec![k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5"),"十字键".into()]),
-        "TUTORIAL_ZERO_G_JUMP_TEXT" => ("瞄准能落脚的表面，按 Shift + Space、V 或 Ctrl／手柄 LT + L3 进行零重力跳跃。".into(),vec!["Shift".into(),"Space".into(),"V".into(),"Ctrl".into(),"LT".into(),"L3".into()]),
+        "TUTORIAL_ZERO_G_JUMP_TEXT" => zero_g_instruction(original, &k("zero_gravity_jump"), &crate::ds_overlay_language::catalog().language),
         _ => (original.to_owned(),Vec::new()),
     };(text,keys)
 }
@@ -76,5 +113,47 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
             for forbidden in ["点击屏幕","滑动屏幕","摇晃设备","倾斜设备","触摸屏幕"]{assert!(!t.contains(forbidden),"{id}: {t}");}
             assert!(!icons.is_empty());
         }
+    }
+    #[test] fn zero_g_card_follows_english_catalog_and_uses_r3(){
+        let english="Aim at a walkable surface, then press Shift+Space, V or Ctrl; on a gamepad hold LT and press L3 for a Zero-G jump.";
+        let(text,keys)=zero_g_instruction(english,"Ctrl","en-original");
+        assert!(text.contains("gamepad"),"{text}");
+        assert!(text.contains("R3"),"{text}");
+        assert!(!text.contains("L3"),"{text}");
+        assert!(keys.iter().any(|k|k=="R3"));
+        assert!(!keys.iter().any(|k|k=="L3"));
+        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",4,"en-original"),"pad");
+        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",5,"en-original"),"pad");
+    }
+    #[test] fn zero_g_language_id_beats_unrelated_original_wording(){
+        let old_wording="Hold the left trigger and click the right stick to jump.";
+        let(text,keys)=zero_g_instruction(old_wording,"Ctrl","en-original");
+        assert!(text.contains("Aim at a walkable surface"),"{text}");
+        assert!(text.contains("R3"),"{text}");
+        assert!(keys.iter().any(|k|k=="R3"));
+    }
+    #[test] fn zero_g_chinese_branch_has_r3_and_custom_key_slot(){
+        let(text,keys)=zero_g_instruction("瞄准能落脚的表面。","H","zh-tieba");
+        assert!(text.contains("R3"),"{text}");
+        assert!(!text.contains("L3"),"{text}");
+        assert!(text.contains("H"),"{text}");
+        assert!(keys.iter().any(|k|k=="R3"));
+        assert!(keys.iter().any(|k|k=="H"));
+    }
+    #[test] fn zero_g_japanese_keeps_kanji_body_and_uses_r3_caps(){
+        let japanese="着地できる面を狙い、LT+L3で零重力ジャンプ。";
+        let(text,keys)=zero_g_instruction(japanese,"Ctrl","ja-original");
+        assert_eq!(text,"着地できる面を狙い、LT+R3で零重力ジャンプ。");
+        assert!(text.contains("着地"));
+        assert!(!text.contains("瞄准"));
+        assert_eq!(keys,vec!["LT".to_string(),"R3".to_string()]);
+        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",0,"ja-original"),"pad");
+        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",1,"ja-original"),"pad");
+    }
+    #[test] fn zero_g_other_language_preserves_effective_fallback_body(){
+        let french="Visez une surface pour sauter en apesanteur.";
+        let(text,keys)=zero_g_instruction(french,"Ctrl","fr-original");
+        assert_eq!(text,french);
+        assert_eq!(keys,vec!["LT".to_string(),"R3".to_string()]);
     }
 }

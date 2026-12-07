@@ -655,7 +655,9 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
             let first_h = first_lines.len().max(style["captionMinLines"].as_u64().unwrap_or(0) as usize) as f32 * first_step;
             let font = h.font.as_ref().unwrap();
             let second_h = second_lines.len() as f32 * second_step;
-            let icons=if layer=="tutorial" {crate::ds_tutorial_text::content(&id,"").1}else{Vec::new()};
+            let icons=if layer=="tutorial" {
+                crate::ds_tutorial_text::icon_keys(&id, &crate::ds_overlay_language::catalog().language)
+            } else {Vec::new()};
             let icon_h=if icons.is_empty(){0.}else{24.*unit};
             let mut height = (icon_h + 2.0 * pad + first_h + if second_h > 0.0 { gap + second_h } else { 0.0 })
                 .ceil()
@@ -1118,13 +1120,14 @@ mod tests {
 // Reuse the accepted Kenney input textures. Draw a labeled fallback only for
 // unusual user bindings which have no supplied sprite; never redraw defaults.
 fn draw_keycaps(bitmap:&mut [u8],w:u32,h:u32,id:&str,labels:&[String],font:&Font,unit:f32,top:f32) {
+    let language=&crate::ds_overlay_language::catalog().language;
     let gap=4.*unit;let size=8.*unit/1.125;let cap_h=18.*unit;
-    let sprites:Vec<_>=labels.iter().enumerate().map(|(i,s)|crate::ds_tutorial_prompts::sprite(crate::ds_tutorial_text::icon_kind(id,i),s)).collect();
+    let sprites:Vec<_>=labels.iter().enumerate().map(|(i,s)|crate::ds_tutorial_prompts::sprite(crate::ds_tutorial_text::icon_kind_for(id,i,language),s)).collect();
     let widths:Vec<f32>=labels.iter().zip(&sprites).map(|(s,r)|r.map(|r|cap_h*r[2]as f32/r[3]as f32).unwrap_or_else(||(font.calculate_text_size(size,s,None).0+10.*unit).max(cap_h))).collect();
     let total=widths.iter().sum::<f32>()+gap*(labels.len().saturating_sub(1) as f32);
     let scale=((w as f32-8.*unit)/total).min(1.);let mut left=(w as f32-total*scale)*0.5;
     for (index,(label,width)) in labels.iter().zip(widths).enumerate() {
-        let kind=crate::ds_tutorial_text::icon_kind(id,index);
+        let kind=crate::ds_tutorial_text::icon_kind_for(id,index,language);
         let width=width*scale;let height=cap_h*scale;let round=if kind=="pad" || kind=="stick" {height*0.5}else{3.*unit*scale};
         if let Some(sprite)=sprites[index] {
             crate::ds_tutorial_prompts::draw(bitmap,w,h,sprite,left,top,height);
