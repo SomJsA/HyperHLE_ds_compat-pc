@@ -1,4 +1,4 @@
-//! Explicit isolated stress-test aid, never a gameplay default or performance fix.
+﻿//! Explicit isolated stress-test aid, never a gameplay default or performance fix.
 //! All guest/GL/input work remains on its owning Environment thread.
 use crate::{
     abi::{CallFromHost, GuestFunction},
@@ -444,7 +444,7 @@ pub(crate) fn observe(env: &mut Environment) {
     }
     if state == 9 || state == 10 {
         if env.framework_state.opengles.ds_test_assist.auto_qte {
-            if let Some(_result) = super::ds_try_current_prompt_gesture(env) {
+            if let Some(_result) = super::ds_try_current_prompt_gesture(env, "assist") {
                 env.framework_state.opengles.ds_test_assist.qte += 1;
             }
         }
@@ -527,3 +527,4 @@ mod tests {
         assert_eq!(clamp_requested(100f32.to_bits(), f32::NAN.to_bits()), None);
     }
 }
+

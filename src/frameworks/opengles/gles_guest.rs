@@ -1036,7 +1036,59 @@ fn ds_test_inject_qte_state(env: &mut Environment, state: u32) {
     echo!("[DStest-qte] injected player_state={} at player={:#x}", state, player);
 }
 
-fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
+/// State-10 (full-body swarm) owns a different input rhythm from the state-9
+/// single-tap/swipe prompts: one physical E press must detach at most one
+/// visible target, and a held E may advance at the controlled cadence only.
+///
+/// `glClear` can run several times for one presented frame, and the hold
+/// auto-feed runs before the ordinary E edge. Without a frame/edge barrier one
+/// short press could call `ds_press_swarm_target` five times in the same frame,
+/// each time picking the next slot. Keep the barrier here so both callers
+/// (hold and edge) share it; the old 02-06 layout has no native frame id in the
+/// event, so `DS_FRAME_COUNTER` is the presented-frame identity.
+fn ds_try_state10_swarm(
+    env: &mut Environment,
+    player: u32,
+    layout: DsQteLayout,
+    source: &str,
+) -> Option<String> {
+    // 01/07 keep their original state-10 input behavior; this barrier is for
+    // the legacy 02-06 layouts only.
+    if crate::ds_frontend_profile::is_current(env) {
+        return Some(ds_press_swarm_target(env, player, layout));
+    }
+    static LAST_FRAME: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(u64::MAX);
+    static NEXT_DUE: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+    let frame = crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
+    let last = LAST_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    let next = NEXT_DUE.load(std::sync::atomic::Ordering::Relaxed);
+    if frame == last {
+        return Some(format!(
+            "[DSqte] swarm suppressed same-frame source={} frame={}",
+            source, frame
+        ));
+    }
+    // A new physical edge is allowed immediately even if it lands inside a
+    // hold cadence. Only the auto-feed (hold) waits for its next distinct frame.
+    if source == "hold" && frame < next {
+        if std::env::var("TOUCHHLE_DS_QTE_TRACE").as_deref() == Ok("1") {
+            echo!("[DSqte] swarm hold not due frame={} next={}", frame, next);
+        }
+        return None;
+    }
+    let next = frame.saturating_add(3);
+    LAST_FRAME.store(frame, std::sync::atomic::Ordering::Relaxed);
+    NEXT_DUE.store(next, std::sync::atomic::Ordering::Relaxed);
+    let message = ds_press_swarm_target(env, player, layout);
+    Some(format!(
+        "{} source={} frame={} next={}",
+        message, source, frame, next
+    ))
+}
+
+fn ds_try_current_prompt_gesture(env: &mut Environment, source: &str) -> Option<String> {
     let _qte_input_span=crate::ds_stutter_probe::Span::new(14,0);
     let (hud, player) = ds_current_hud_player(env)?;
     let player_state: u32 = env.mem.read(ConstPtr::from_bits(player + 0x208));
@@ -1052,7 +1104,7 @@ fn ds_try_current_prompt_gesture(env: &mut Environment) -> Option<String> {
     let layout = layout.unwrap_or(CURRENT_QTE);
     // OnEvent (0x54a50) routes state 10 to the separate swarm handler.
     if player_state == 10 {
-        return Some(ds_press_swarm_target(env, player, layout));
+        return ds_try_state10_swarm(env, player, layout, source);
     }
     let grapple_state: u32 = env
         .mem
@@ -6431,7 +6483,7 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
             if due {
                 LAST_QTE_STAGE.store(key, std::sync::atomic::Ordering::Relaxed);
                 if key != u64::MAX {
-                    if let Some(message) = ds_try_current_prompt_gesture(env) {
+                    if let Some(message) = ds_try_current_prompt_gesture(env, "hold") {
                         echo!("{}", message);
                     }
                 }
@@ -6459,7 +6511,7 @@ fn glClear(env: &mut Environment, mask: GLbitfield) {
                     echo!("[DStest-qte] forced state 9 before gesture check player={:#x}", p);
                 }
             }
-            if let Some(message) = ds_try_current_prompt_gesture(env) {
+            if let Some(message) = ds_try_current_prompt_gesture(env, "press") {
                 echo!("{}", message);
                 return;
             }
@@ -12834,3 +12886,4 @@ mod r4_fixed_fog_boundary_tests {
     #[test]
     fn fixed_function_disabled_and_valid_ranges_keep_original_state() {for (enabled,start,end,n) in [(false,2.,2.,1),(true,1.,2.,3)] {let mut g=driver(false,enabled,start,end);unsafe {assert!(clamp_fog_state_values(&mut g).is_none());}assert_eq!(g.queries,n);assert!(g.writes.is_empty());}}
 }
+
