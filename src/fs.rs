@@ -657,6 +657,36 @@ pub struct Fs {
     working_directory: GuestPathBuf,
     home_directory: GuestPathBuf,
 }
+
+/// Diagnostic only: log the guest path and SHA-256 of a save opened from the
+/// host. Enabled by TOUCHHLE_DS_SAVE_PROBE=1; never changes the file.
+fn ds_save_probe(path: &GuestPath, host_path: &std::path::Path) {
+    if std::env::var("TOUCHHLE_DS_SAVE_PROBE").as_deref() != Ok("1") {
+        return;
+    }
+    let guest = path.as_str();
+    if !guest.ends_with(".sb") {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(host_path) {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(&bytes);
+        let digest = hash.finalize();
+        let mut text = String::new();
+        for byte in digest {
+            text.push_str(&format!("{:02x}", byte));
+        }
+        log!(
+            "[DSsave-probe] open guest={} host={:?} bytes={} sha256={}",
+            guest,
+            host_path,
+            bytes.len(),
+            text
+        );
+    }
+}
+
 impl Fs {
     /// Construct a filesystem containing a home directory for the app, its
     /// bundle and documents, and the bundled shared libraries.
@@ -1172,6 +1202,7 @@ impl Fs {
         match node {
             FsNode::File { location, .. } => match location {
                 FileLocation::Path(host_path) => {
+                    ds_save_probe(path.as_ref(), host_path);
                     let host_file = handle_open_err(File::open(host_path), host_path);
                     Ok(GuestFile::from_host_file(host_file))
                 }
@@ -1298,6 +1329,7 @@ impl Fs {
                     }
                     match location {
                         FileLocation::Path(host_path) => {
+                            ds_save_probe(path, host_path);
                             let file = handle_open_err(
                                 File::options()
                                     .read(read)
