@@ -14,6 +14,12 @@ const BUNDLE_ID: &str = "com.ea.deadspace.bv";
 const MEMBER: &str = "published/stringdata/CHS_CN/deadspace_iphone.bin";
 const PATCH: &[u8] = include_bytes!("../../res/overlay/deadspace_iphone.bin");
 const ORIGINAL: &str = "47864a0c746cf439b9bab93e66aea621ae3896f2e517f710436b6302b0a3db77";
+// World 1.0.1 uses a different CHS bank (938 records). Its value strings are
+// rewritten from the reviewed 1.3.34 translation table by stable key; only the
+// one key absent from that table keeps the game's original text.
+const WORLD_ORIGINAL: &str = "fbe52d2e1e2f2891e4aa19d566022b4b3093d2fcffefa5f550224987eb412f0d";
+const WORLD_PATCH: &[u8] = include_bytes!("../../res/overlay/deadspace_iphone_world_1_0_1.bin");
+const WORLD_PATCH_SHA: &str = "6239b22854e35b70239596c6ad147f4f117718be22c2d638f1a80e9b4d22e3ec";
 // Historical translation baseline, previously labelled "original" by the IPA tool.
 const LEGACY_BASE: &str = "4732db2574300a5407b783c72e0caa6002e961441379cbb86ef5780fa06d36f0";
 const PREVIOUS: &str = "e779145bb9c2415d23630bd844c141e7c208090e01f4a8e24193eecff6a2db9c";
@@ -207,20 +213,27 @@ fn mount_enabled(bundle: &mut FsNode, bundle_id: &str, enabled: bool) -> bool {
         }
     };
     let source_hash = digest(&source);
-    let patch_hash = digest(PATCH);
-    if source_hash != ORIGINAL
-        && source_hash != LEGACY_BASE
-        && source_hash != PREVIOUS
-        && source_hash != PREVIOUS_R15
-        && source_hash != patch_hash
-    {
+    let (patch, accepted) = if source_hash == WORLD_ORIGINAL || source_hash == WORLD_PATCH_SHA {
+        (WORLD_PATCH, true)
+    } else {
+        (
+            PATCH,
+            source_hash == ORIGINAL
+                || source_hash == LEGACY_BASE
+                || source_hash == PREVIOUS
+                || source_hash == PREVIOUS_R15
+                || source_hash == digest(PATCH),
+        )
+    };
+    let patch_hash = digest(patch);
+    if !accepted {
         log!("[DSresource-overlay] unsupported source_sha256={source_hash}; keeping original {MEMBER}");
         return false;
     }
-    *location = FileLocation::EmbeddedFile(EmbeddedFile(PATCH));
+    *location = FileLocation::EmbeddedFile(EmbeddedFile(patch));
     crate::ds_diagnostics::feature("native_text_source_sha256",&source_hash);
     crate::ds_diagnostics::feature("native_text_patch_sha256",&patch_hash);
-    log!("[DSresource-overlay] mounted {MEMBER} bytes={} source_sha256={source_hash} patch_sha256={patch_hash}; selected IPA unchanged", PATCH.len());
+    log!("[DSresource-overlay] mounted {MEMBER} bytes={} source_sha256={source_hash} patch_sha256={patch_hash}; selected IPA unchanged", patch.len());
     true
 }
 
@@ -430,6 +443,14 @@ mod tests {
             "05713dc09dc6988c60a1d4e3f431c96c7d108f6c3d0cd7be278a3da3b277b81a"
         );
         assert_eq!(&PATCH[..8], b"SBIN\x02\0\0\0");
+    }
+
+    #[test]
+    // World 1.0.1 bank: 938 records, 937 values rewritten from the reviewed
+    // 1.3.34 table by stable key; one key keeps its original value.
+    fn ds_native_patch_world_bank_matches_built_artifact() {
+        assert_eq!(digest(WORLD_PATCH), WORLD_PATCH_SHA);
+        assert_eq!(&WORLD_PATCH[..8], b"SBIN\x02\0\0\0");
     }
 
     #[test]
