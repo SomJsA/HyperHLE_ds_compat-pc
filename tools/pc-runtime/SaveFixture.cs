@@ -134,7 +134,8 @@ namespace DeadSpaceBootstrap
             string name = Required(options, "name");
             var changes = Changes(options);
             SaveStorage.RequireStopped();
-            SaveSchema.EnsureMarker(directory, profile, null);
+            if (!String.Equals(profile, "current", StringComparison.Ordinal))
+                SaveSchema.EnsureMarker(directory, profile, null);
             string file = Path.Combine(directory, name);
             var document = new SaveDocument(file);
             SaveSchema.Validate(document, profile);
@@ -178,7 +179,8 @@ namespace DeadSpaceBootstrap
                     stream.Write(bytes, 0, bytes.Length);
                 count++;
             }
-            SaveSchema.EnsureMarker(target, profile, null);
+            if (!String.Equals(profile, "current", StringComparison.Ordinal))
+                SaveSchema.EnsureMarker(target, profile, null);
             return new Dictionary<string, object>
             {
                 { "ok", true }, { "profile", profile }, { "source", source }, { "target", target },
