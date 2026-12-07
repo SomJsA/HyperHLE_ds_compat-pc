@@ -31,6 +31,16 @@
 - 断点站 0x004da744。命中后只在 `sb == this + 0x16c` 且相机 aspect 与来宾有效显示比一致（±0.01）时改写 fov，并原样重放 `stm`；r1 保持原值，GPR/内存副作用与原始函数一致。
 - 非目标相机（例如 aspect 1.5 的菜单相机）原样保留。
 
+## 跨端共享契约（iOS/Android 接入点）
+
+比例/视野策略在 `src/ds_aspect_policy.rs`，纯 Rust、无平台 API、无设备名/比例档位串，输入只有**有效游戏视口**（安全区扣减后的矩形）的像素宽高：
+
+- `display_aspect(width, height)`：连续比值。
+- `fov_degrees_for_display(original_fov_deg, base_aspect, display_aspect)`：宽于基准返回 `None`（保持原垂直视野）；窄于基准返回放大后的垂直 FOV（保持显示水平视野、上下扩展）。方形/折叠/分屏窗口自然落到窄分支。
+- 基准 `DEAD_SPACE_BASE_ASPECT = 1.5`。整数渲染倍率只改像素密度，不得传入该函数；GPU 容量下降时按同一比例缩小内部分辨率并保持输入映射。
+
+平台各自负责：真实 drawable/renderbuffer 及其在 resize/转向/split view/折叠时的重建；系统报告的安全区与由此得到的有效视口；窗口/触摸坐标到来宾视口的映射；HUD 在安全区内的放置。Windows 当前用 `Window::viewport()`/`rotation_matrix()` 完成映射，iOS/Android 接入时应调用同一 `ds_aspect_policy`，不要复制公式。Windows 只模拟矩形 drawable 与安全区，不宣称通过真实刘海/曲面/折叠中缝；安全区只能以平台实际报告为准。
+
 ## 验收与证据
 
 - `D:/DeadSpaceR6/report/arbitrary-aspect-20261207/`：同机位 3:2 / 16:9 / 16:10 / 21:9 / 4:3 / Duo 2034x1398、左/右横屏、实际有效像素尺寸、无边缘黑条、准星圆度、HUD 布局、MAE 指标与复现命令。

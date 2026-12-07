@@ -44,6 +44,7 @@
 //! All other bundles and the default path are untouched.
 use crate::{
     cpu::Cpu,
+    ds_aspect_policy::{display_aspect, fov_degrees_for_display, DEAD_SPACE_BASE_ASPECT},
     mem::{ConstVoidPtr, MutPtr},
     Environment,
 };
@@ -76,7 +77,7 @@ const EXPECTED: &[u32] = &[
 
 const SYMBOL: &str = "__ZN3m3g6Camera14SetPerspectiveEffff";
 /// Displayed landscape aspect of the original 3:2 iPhone panel (480/320).
-const BASE_ASPECT: f32 = 1.5;
+const BASE_ASPECT: f32 = DEAD_SPACE_BASE_ASPECT;
 /// The app computes the aspect from integer display extents, so allow for the
 /// one-pixel rounding of odd portrait sizes.
 const ASPECT_TOLERANCE: f32 = 0.01;
@@ -127,32 +128,6 @@ fn matches(env: &Environment, entry: Option<u32>) -> bool {
             .all(|(i, value)| word(env, ENTRY + i as u32 * 4) == Some(*value))
 }
 
-/// Widen the guest vertical FOV so the displayed horizontal FOV is preserved
-/// when the effective display is narrower than 3:2. Returns `None` when the
-/// original value must be kept.
-///
-/// The original camera stores the FOV in **degrees**: the cached-projection
-/// builder multiplies it by the literal `0.008726646` (= pi/360) before
-/// `tanf`, so `fov * 0.5 * pi/180` is the half-angle.
-fn widened_fov(fov_deg: f32, aspect: f32) -> Option<f32> {
-    if !fov_deg.is_finite() || fov_deg <= 0.0 || !aspect.is_finite() || aspect <= 0.0 {
-        return None;
-    }
-    if aspect >= BASE_ASPECT - 0.0005 {
-        return None;
-    }
-    let tan_half = (fov_deg.to_radians() * 0.5).tan();
-    if !tan_half.is_finite() || tan_half <= 0.0 {
-        return None;
-    }
-    let widened = 2.0 * (tan_half * (BASE_ASPECT / aspect)).atan().to_degrees();
-    if widened.is_finite() && widened > fov_deg && widened < 170.0 {
-        Some(widened)
-    } else {
-        None
-    }
-}
-
 pub(crate) fn prime(env: &mut Environment) {
     if !enabled() {
         return;
@@ -189,7 +164,7 @@ pub(crate) fn prime(env: &mut Environment) {
     // The engine records the *landscape* display extent (see the GameWorld
     // constructor call to CameraController::SetAspect): for the original
     // 320x480 panel that value is 480/320 = 1.5.
-    state.display_aspect = height as f32 / width as f32;
+    state.display_aspect = display_aspect(height, width).unwrap_or(BASE_ASPECT);
     let drawable = (width * 2, height * 2);
     echo!(
         "[DSaspect] armed: guest={}x{} points drawable={}x{} pixels display_aspect={:.5} base={:.5}",
@@ -225,7 +200,7 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
         && aspect.is_finite()
         && (aspect - display_aspect).abs() <= ASPECT_TOLERANCE
     {
-        if let Some(widened) = widened_fov(fov, aspect) {
+        if let Some(widened) = fov_degrees_for_display(fov, BASE_ASPECT, aspect) {
             stored_fov = widened.to_bits();
             corrected = true;
         }
@@ -294,44 +269,4 @@ mod tests {
         assert_eq!(EXPECTED[((SITE - ENTRY) / 4) as usize], STORE);
     }
 
-    #[test]
-    fn wide_display_needs_no_guest_change() {
-        // 16:9 and 16:10 are wider than 3:2: the original projection already
-        // keeps the displayed vertical FOV and exposes more to the sides.
-        for aspect in [1.5, 1.6, 1.7778, 2.3333] {
-            assert!(widened_fov(55.0, aspect).is_none(), "{aspect}");
-        }
-    }
-
-    #[test]
-    fn narrow_display_preserves_m00_and_scales_m11() {
-        let fov = 55.0f32;
-        let m00 = |fov: f32, aspect: f32| (fov.to_radians() * 0.5).tan().recip() / aspect;
-        let m11 = |fov: f32| (fov.to_radians() * 0.5).tan().recip();
-        for aspect in [1.4, 1.3333, 1.25, 1.0] {
-            let widened = widened_fov(fov, aspect).expect("narrow display must be corrected");
-            assert!(widened > fov, "{aspect}: {widened}");
-            assert!((m00(widened, aspect) - m00(fov, BASE_ASPECT)).abs() < 1e-4);
-            assert!((m11(widened) - m11(fov) * BASE_ASPECT / aspect).abs() < 1e-4);
-        }
-        // 4:3 on the 3:2 panel: displayed horizontal extent is fixed and the
-        // displayed vertical extent grows by 1.5/(4/3) = 1.125.
-        let widened = widened_fov(55.0, 4.0 / 3.0).unwrap();
-        assert!((widened - 60.70).abs() < 0.05, "{widened}");
-    }
-
-    #[test]
-    fn degenerate_aspects_keep_original() {
-        for (fov, aspect) in [
-            (f32::NAN, 1.3333),
-            (f32::INFINITY, 1.3333),
-            (0.0, 1.3333),
-            (-1.0, 1.3333),
-            (55.0, 0.0),
-            (55.0, f32::NAN),
-            (55.0, -0.5),
-        ] {
-            assert!(widened_fov(fov, aspect).is_none());
-        }
-    }
 }
