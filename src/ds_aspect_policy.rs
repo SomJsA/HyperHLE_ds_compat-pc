@@ -122,9 +122,10 @@ mod tests {
             assert!(widened > 55.0, "{aspect}: {widened}");
             // displayed horizontal FOV (m00) is fixed at its 3:2 value ...
             assert!((m00(widened, aspect) - m00(55.0, DEAD_SPACE_BASE_ASPECT)).abs() < 1e-4);
-            // ... and the displayed vertical extent grows by base/aspect.
+            // ... the displayed vertical extent grows by base/aspect, so
+            // cot(fov/2) = m11 shrinks by aspect/base.
             assert!(
-                (m11(widened) - m11(55.0) * DEAD_SPACE_BASE_ASPECT / aspect).abs() < 1e-4,
+                (m11(widened) - m11(55.0) * aspect / DEAD_SPACE_BASE_ASPECT).abs() < 1e-4,
                 "{aspect}"
             );
         }
@@ -133,10 +134,22 @@ mod tests {
     #[test]
     fn policy_is_continuous_around_the_base_aspect() {
         let base = DEAD_SPACE_BASE_ASPECT;
-        // Just below the boundary the widened value tends to the original.
-        let below = fov_degrees_for_display(55.0, base, base - 0.002).unwrap();
-        assert!((below - 55.0).abs() < 0.02, "{below}");
-        // Just above it, the original is kept.
+        // Approaching the base from below, the widening tends to the original
+        // FOV monotonically. The residual is the true mathematical difference
+        // (first-order slope ~31.3 deg per unit aspect), not test noise.
+        let mut previous = f32::INFINITY;
+        for eps in [0.02f32, 0.01, 0.005, 0.002, 0.001] {
+            let widened = fov_degrees_for_display(55.0, base, base - eps).unwrap();
+            let delta = widened - 55.0;
+            assert!(delta > 0.0, "eps={eps} delta={delta}");
+            assert!(delta < previous, "eps={eps} delta={delta} previous={previous}");
+            let slope = delta / eps;
+            assert!((25.0..40.0).contains(&slope), "eps={eps} slope={slope}");
+            previous = delta;
+        }
+        // Exactly at the base the original is kept; the limit equals it.
+        assert!(fov_degrees_for_display(55.0, base, base).is_none());
+        // Just above the base, also unchanged.
         assert!(fov_degrees_for_display(55.0, base, base + 0.002).is_none());
     }
 
