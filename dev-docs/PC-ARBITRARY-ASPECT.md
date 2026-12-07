@@ -41,6 +41,12 @@
 
 平台各自负责：真实 drawable/renderbuffer 及其在 resize/转向/split view/折叠时的重建；系统报告的安全区与由此得到的有效视口；窗口/触摸坐标到来宾视口的映射；HUD 在安全区内的放置。Windows 当前用 `Window::viewport()`/`rotation_matrix()` 完成映射，iOS/Android 接入时应调用同一 `ds_aspect_policy`，不要复制公式。Windows 只模拟矩形 drawable 与安全区，不宣称通过真实刘海/曲面/折叠中缝；安全区只能以平台实际报告为准。
 
+## 正式启动入口（launcher）
+
+普通 PC R6 启动器新增可选配置键 `arbitrary_aspect=1`（默认 0，保持 3:2）。启用时 `LaunchGame` 按用户选定的**实际输出像素**推导来宾肖像尺寸（短边固定 320，长边 `round(320 * outputW / outputH)`），传入 `--screen-size` 并设置 `TOUCHHLE_DS_ARBITRARY_ASPECT=1`；渲染倍率仍由现有 `--scale-hack` 控制并保持同一比例。`--screen-size` 只在启用该键时传入；运行时 `prime` 仍要求原版 1.3.34 bundle/version 与整段指令指纹，`UIScreen`/scale 钩子只认 `armed()`，所以其它 IPA 即使继承开关也不会被改尺寸。
+
+隔离回归入口：`DeadSpace Launcher.exe --launch --documents <私有目录>`（测试用，跳过交互式 review，子进程隐藏；保留正常 launch 路径）。证据见 `D:/DeadSpaceR6/report/arbitrary-aspect-20261207/`。
+
 ## 验收与证据
 
 - `D:/DeadSpaceR6/report/arbitrary-aspect-20261207/`：同机位 3:2 / 16:9 / 16:10 / 21:9 / 4:3 / Duo 2034x1398、左/右横屏、实际有效像素尺寸、无边缘黑条、准星圆度、HUD 布局、MAE 指标与复现命令。
