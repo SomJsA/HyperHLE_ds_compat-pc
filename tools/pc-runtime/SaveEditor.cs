@@ -130,6 +130,11 @@ namespace DeadSpaceBootstrap
                 string file = EditorFile();
                 SaveStorage.RequireNoLinks(file);
                 editorDocument = new SaveDocument(file);
+                string recordedProfile = SaveSchema.ProfileForRoot(EditorDirectory());
+                if (recordedProfile != null && !String.Equals(recordedProfile, EditorProfile(), StringComparison.Ordinal))
+                    throw new InvalidDataException("资料根绑定 " + recordedProfile + "，当前 IPA 是 " + EditorProfile() + "；拒绝跨版本读写");
+                if (editorKind.SelectedIndex == 0)
+                    SaveSchema.Validate(editorDocument, EditorProfile());
                 SaveFields preset;
                 if (pendingUnlocks.TryGetValue(file, out preset))
                 {
@@ -296,6 +301,7 @@ namespace DeadSpaceBootstrap
                 bool pluginChanges = loadedSave != null && (loadedSave.NeedsInitialization ||
                     attack != loadedSave.Enabled("attack") || defense != loadedSave.Enabled("defense") || loot != loadedSave.Enabled("loot"));
                 string directory = EditorDirectory();
+                SaveSchema.EnsureMarker(directory, EditorProfile(), resourceProfile == null ? null : resourceProfile.ExecutableSha256);
                 var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
                 var originals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var descriptions = new List<string>();

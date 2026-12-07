@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -18,6 +18,11 @@ namespace DeadSpaceBootstrap
             if (args.Length > 0 && args[0] == "--install-resource")
             {
                 Environment.ExitCode = LauncherForm.InstallResourceCommand(args);
+                return;
+            }
+            if (args.Length > 0 && args[0] == "--save-fixture")
+            {
+                Environment.ExitCode = SaveFixture.Run(args);
                 return;
             }
             int processId;

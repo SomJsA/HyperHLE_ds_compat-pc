@@ -13,7 +13,7 @@ if (Test-Path -LiteralPath $quitMarker) {
     }
     Remove-Item -LiteralPath $quitMarker
 }
-$sources = @('Program.cs', 'LauncherShell.cs', 'TextureSettings.cs', 'HardwareDefaults.cs', 'SamplingSettings.cs', 'SaveSettings.cs', 'KeyBindings.cs', 'SaveStorage.cs', 'StorageControls.cs', 'GamepadBindings.cs', 'SaveDocument.cs', 'SaveEditor.cs', 'SaveBackup.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$sources = @('Program.cs', 'LauncherShell.cs', 'TextureSettings.cs', 'HardwareDefaults.cs', 'SamplingSettings.cs', 'SaveSettings.cs', 'KeyBindings.cs', 'SaveStorage.cs', 'StorageControls.cs', 'GamepadBindings.cs', 'SaveDocument.cs', 'SaveSchema.cs', 'SaveEditor.cs', 'SaveFixture.cs', 'SaveBackup.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $sources += Join-Path $PSScriptRoot 'PcRenderResolution.cs'
 $sources += Join-Path $PSScriptRoot 'DistributionLayout.cs'
 $sources += Join-Path $PSScriptRoot 'GameSession.cs'
