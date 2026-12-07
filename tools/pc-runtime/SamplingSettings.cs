@@ -128,7 +128,11 @@ namespace DeadSpaceBootstrap
             renderResolutionSummary.SetBounds(30, 96, 670, 52);
             page.Controls.Add(renderResolutionSummary);
             scaleHack.DropDownWidth = 420;
-            scaleHack.SelectedIndexChanged += delegate { RefreshRenderResolutionSummary(); };
+            scaleHack.SelectedIndexChanged += delegate
+            {
+                pendingScaleId = ParseScaleIdLabel(Convert.ToString(scaleHack.SelectedItem));
+                RefreshRenderResolutionSummary();
+            };
             displayResolution.SelectedIndexChanged += delegate { RefreshRenderResolutionSummary(); };
             BuildResolutionModeOptions(page);
             RefreshRenderResolutionSummary();
@@ -177,6 +181,15 @@ namespace DeadSpaceBootstrap
                 throw new InvalidOperationException("内部渲染倍率无效。");
             return EffectiveRenderScale(scale);
         }
+        private static int ParseScaleIdLabel(string label)
+        {
+            if (String.IsNullOrEmpty(label)) return 0;
+            if (DeadSpaceUi.UiLanguage.EquivalentLabel(label, AutomaticRenderScale)) return 0;
+            int split = label.IndexOf('x');
+            int scale;
+            if (split > 0 && Int32.TryParse(label.Substring(0, split), out scale) && scale >= 1) return Math.Min(32, scale);
+            return 0;
+        }
         private void SelectRenderScale(int scale)
         {
             scale = EffectiveRenderScale(scale);
@@ -189,14 +202,7 @@ namespace DeadSpaceBootstrap
         private void ApplyResourceResolutionOptions()
         {
             if (scaleHack == null || scaleHack.Items.Count == 0) return;
-            string selected = Convert.ToString(scaleHack.SelectedItem);
-            bool automatic = DeadSpaceUi.UiLanguage.EquivalentLabel(selected, AutomaticRenderScale);
-            int requested = 0;
-            if (!automatic && !String.IsNullOrEmpty(selected))
-            {
-                int split = selected.IndexOf('x');
-                if (split > 0) Int32.TryParse(selected.Substring(0, split), out requested);
-            }
+            if (pendingScaleId < 0) pendingScaleId = 0;
             scaleHack.Items.Clear();
             scaleHack.Items.AddRange(new object[] {
                 AutomaticRenderScale,
@@ -209,8 +215,8 @@ namespace DeadSpaceBootstrap
                 "7x 手动（" + ResourceRenderSize(7) + "）",
                 "8x 超采样（" + ResourceRenderSize(8) + "）"
             });
-            if (automatic || requested <= 0) scaleHack.SelectedIndex = 0;
-            else scaleHack.SelectedIndex = Math.Min(8, requested);
+            if (pendingScaleId <= 0) scaleHack.SelectedIndex = 0;
+            else SelectRenderScale(pendingScaleId);
         }
         private void LoadSamplingSettings(Dictionary<string,string> values)
         {

@@ -119,6 +119,8 @@ namespace DeadSpaceBootstrap
         private bool arbitraryAspect;
         // One effective resolution mode: native | smart | custom.
         private string resolutionMode = "smart";
+        // Saved numeric scale choice: 0 = automatic, 1..32 = manual tier.
+        private int pendingScaleId = -1;
 
         public LauncherForm() : this(AppDomain.CurrentDomain.BaseDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DisplayHardware.Detect()) { }
@@ -373,6 +375,12 @@ namespace DeadSpaceBootstrap
             LoadTextureSettings(values);
             LoadSamplingSettings(values);
             SetCombo(scaleHack, Get(values, "scale", AutomaticRenderScale));
+            string savedScaleId = Get(values, "scale_id", "");
+            if (!Int32.TryParse(savedScaleId, out pendingScaleId))
+            {
+                string savedScaleLabel = Get(values, "scale", "");
+                pendingScaleId = ParseScaleIdLabel(savedScaleLabel);
+            }
             EnsureResolutionOption(AutomaticResolution);
             string savedResolution = Get(values, "display_resolution", AutomaticResolution);
             if (!DeadSpaceUi.UiLanguage.EquivalentLabel(savedResolution,"跟随内部") && !DeadSpaceUi.UiLanguage.EquivalentLabel(savedResolution,AutomaticResolution)) EnsureResolutionOption(savedResolution);
@@ -489,6 +497,7 @@ namespace DeadSpaceBootstrap
                 "ipa=" + SaveIpaReference().Trim(),
                 "hardware_defaults_version=4",
                 "scale=" + scaleHack.SelectedItem,
+                "scale_id=" + (AutomaticRenderSelected ? "0" : SelectedRenderScale().ToString()),
                 "display_resolution=" + displayResolution.SelectedItem,
                 "resolution_mode=" + resolutionMode,
                 "arbitrary_aspect=" + (arbitraryAspect ? "1" : "0"),
