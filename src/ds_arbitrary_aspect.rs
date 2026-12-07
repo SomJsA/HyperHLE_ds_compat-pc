@@ -142,9 +142,9 @@ pub(crate) fn prime(env: &mut Environment) {
         echo!("[DSaspect] opt-in requires --screen-size=WxH (portrait extent); unchanged");
         return;
     };
-    if width == 0 || height == 0 || width >= height {
+    if width == 0 || height == 0 || width > height {
         echo!(
-            "[DSaspect] --screen-size={}x{} is not a portrait extent; unchanged",
+            "[DSaspect] --screen-size={}x{} is not a portrait-or-square extent; unchanged",
             width,
             height
         );
