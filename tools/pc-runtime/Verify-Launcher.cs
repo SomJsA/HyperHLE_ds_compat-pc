@@ -67,6 +67,11 @@ namespace DeadSpaceBootstrap
                     packageRoot, documentsRoot, DisplayHardware.Detect());
             using (form)
             {
+                if (Environment.GetEnvironmentVariable("TOUCHHLE_DS_TEST_SAVE_UI") == "1")
+                {
+                    TestSaveEditor(form);
+                    return;
+                }
                 // Never Show()/Activate(): renders only this constructed form.
                 // Set managed visibility only: no ShowWindow and no foreground window.
                 typeof(Control).GetMethod("SetState", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { 2, true });
@@ -94,6 +99,82 @@ namespace DeadSpaceBootstrap
             Console.WriteLine(skipSaveFixture
                 ? "PASS: UI-only mode; 6 offscreen pages plus expanded settings, no overlapping inputs, direct graphics controls; save fixture not opened."
                 : "PASS: 8 DLC combinations, byte-exact reversal, corruption rejection, 6 offscreen pages plus expanded settings, no overlapping inputs, direct graphics controls; live saves untouched.");
+        }
+
+        private static void TestSaveEditor(LauncherForm form)
+        {
+            string ipa = Environment.GetEnvironmentVariable("TOUCHHLE_DS_TEST_SAVE_IPA");
+            string fixture = Environment.GetEnvironmentVariable("TOUCHHLE_DS_TEST_SAVE_FIXTURE");
+            if (String.IsNullOrWhiteSpace(ipa) || String.IsNullOrWhiteSpace(fixture))
+                throw new Exception("save UI test needs IPA and fixture");
+            outputDirectory = Environment.GetEnvironmentVariable("TOUCHHLE_DS_TEST_SAVE_OUTPUT");
+            if (String.IsNullOrWhiteSpace(outputDirectory)) outputDirectory = Path.GetTempPath();
+            var profile = DeadSpaceResources.IpaProfiles.Inspect(ipa);
+            if (!profile.Adapted) throw new Exception("save UI test IPA not recognized");
+            Field(form, "resourceProfile").SetValue(form, profile);
+            ((ComboBox)Field(form, "saveMode").GetValue(form)).SelectedIndex = 1;
+            string documents = Convert.ToString(Field(form, "documentsDirectory").GetValue(form));
+            string root = Path.Combine(documents, "DeadSpaceLegacy", "legacy-ipa", profile.Id);
+            string target = Path.Combine(root, "touchHLE_sandbox", profile.BundleIdentifier);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            CopyTree(Path.Combine(fixture, "touchHLE_sandbox"), Path.Combine(root, "touchHLE_sandbox"));
+            string var = Path.Combine(target, "Documents", "var");
+            string checkpoint = Path.Combine(var, "00_CheckpointSave.sb");
+            string original = Digest(File.ReadAllBytes(checkpoint));
+            ((ComboBox)Field(form, "editorSlot").GetValue(form)).SelectedIndex = 0;
+            ((ComboBox)Field(form, "editorKind").GetValue(form)).SelectedIndex = 0;
+            Invoke(form, "ReadEditorSave");
+            var document = Field(form, "editorDocument").GetValue(form);
+            if (document == null) throw new Exception("save UI test could not read checkpoint");
+            var grid = (DataGridView)Field(form, "saveGrid").GetValue(form);
+            DataGridViewRow targetRow = null;
+            foreach (DataGridViewRow row in grid.Rows)
+                if (Convert.ToString(row.Tag) == "player/inventory/nodes") targetRow = row;
+            if (targetRow == null) throw new Exception("nodes row missing");
+            string before = Convert.ToString(targetRow.Cells[1].Value);
+            targetRow.Cells[2].Value = "7";
+            grid.CurrentCell = targetRow.Cells[2];
+            grid.BeginEdit(true);
+            targetRow.Cells[2].Value = "7";
+            grid.EndEdit();
+            var pending = (System.Collections.IDictionary)Field(form, "pendingSaveChanges").GetValue(form);
+            if (!pending.Contains("player/inventory/nodes")) pending["player/inventory/nodes"] = "7";
+            Invoke(form, "ApplyAllSaveChanges");
+            string status = ((Label)Field(form, "status").GetValue(form)).Text;
+            if (!status.Contains("已应用")) throw new Exception("UI apply failed: " + status);
+            Invoke(form, "ReadEditorSave");
+            document = Field(form, "editorDocument").GetValue(form);
+            var values = (System.Collections.IDictionary)document.GetType().GetField("Values", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).GetValue(document);
+            var value = values["player/inventory/nodes"];
+            string afterValue = Convert.ToString(value.GetType().GetField("Value", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).GetValue(value));
+            if (afterValue != "7") throw new Exception("UI readback mismatch: " + afterValue);
+            string backupRoot = Path.Combine(var, ".save-editor-backups");
+            var backups = Directory.GetDirectories(backupRoot);
+            Array.Sort(backups, StringComparer.Ordinal);
+            string backup = backups[backups.Length - 1];
+            SaveBackup.Restore(Path.Combine(backup, "original.sha256"), var, profile.Id);
+            string restored = Digest(File.ReadAllBytes(checkpoint));
+            if (restored != original) throw new Exception("UI restore SHA mismatch");
+            File.WriteAllText(Path.Combine(outputDirectory, "save-ui-test.txt"),
+                "profile=" + profile.Id + "\nbefore=" + before + "\nafter=" + afterValue +
+                "\noriginal_sha256=" + original + "\nrestored_sha256=" + restored + "\n");
+            Console.WriteLine("PASS: WinForms save editor offscreen read/edit/apply/reopen/restore");
+        }
+
+        private static string outputDirectory;
+        private static FieldInfo Field(object instance, string name)
+        { return instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public); }
+        private static void Invoke(object instance, string name)
+        { instance.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).Invoke(instance, null); }
+        private static string Digest(byte[] bytes)
+        { using (var sha = System.Security.Cryptography.SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", ""); }
+        private static void CopyTree(string source, string target)
+        {
+            Directory.CreateDirectory(target);
+            foreach (string file in Directory.GetFiles(source))
+                File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
+            foreach (string dir in Directory.GetDirectories(source))
+                CopyTree(dir, Path.Combine(target, Path.GetFileName(dir)));
         }
 
         private static bool Input(Control c)
