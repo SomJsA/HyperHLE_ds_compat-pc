@@ -100,11 +100,21 @@ pub(crate) fn enabled() -> bool {
     }
 }
 
+/// True only after `prime` has verified the exact original 1.3.34 entry point
+/// and every instruction word. The host-side `UIScreen`/scale hooks consult
+/// this, not the raw opt-in, so another IPA can never be resized just because
+/// an inherited environment still carries the switch.
+static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn armed() -> bool {
+    ARMED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The requested effective portrait extent (logical points). This is the same
 /// value `--screen-size=` parses into `Options::host_screen_size`, which is
 /// already normalised to (short, long).
 pub(crate) fn requested_screen(env: &Environment) -> Option<(u32, u32)> {
-    if enabled() {
+    if armed() {
         env.options.host_screen_size
     } else {
         None
@@ -159,13 +169,15 @@ pub(crate) fn prime(env: &mut Environment) {
     env.cpu.invalidate_cache_range(SITE, 4);
     let state = &mut env.framework_state.opengles.ds_arbitrary_aspect;
     state.armed = true;
+    ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
     state.site = SITE;
     state.guest_size = (width, height);
     // The engine records the *landscape* display extent (see the GameWorld
     // constructor call to CameraController::SetAspect): for the original
     // 320x480 panel that value is 480/320 = 1.5.
     state.display_aspect = display_aspect(height, width).unwrap_or(BASE_ASPECT);
-    let drawable = (width * 2, height * 2);
+    let scale = env.options.scale_hack.get();
+    let drawable = (width * scale, height * scale);
     echo!(
         "[DSaspect] armed: guest={}x{} points drawable={}x{} pixels display_aspect={:.5} base={:.5}",
         width,
