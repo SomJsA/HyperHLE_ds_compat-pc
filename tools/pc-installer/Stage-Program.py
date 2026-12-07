@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 
 
 def sha(path: Path) -> str:
@@ -40,12 +41,16 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--implementation-commit", required=True)
     parser.add_argument("--release-label", default="R4.9-pre")
+    parser.add_argument("--release-date", default="20261115")
     parser.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
     release_label = args.release_label.strip()
     if not release_label or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-" for ch in release_label):
         raise ValueError("Invalid release label")
-    release_tag = "20261115-" + release_label.lower()
+    release_date = args.release_date
+    if len(release_date) != 8 or not release_date.isascii() or not release_date.isdecimal():
+        parser.error("--release-date must be an eight-digit YYYYMMDD value")
+    release_tag = release_date + "-" + release_label.lower()
 
     source = args.source.resolve()
     launcher = args.launcher.resolve()
@@ -91,7 +96,7 @@ def main() -> int:
     shutil.copy2(args.diagnostic_map.resolve(), output / "Game/diagnostic-map.json")
     readme = output / "Docs/INSTALLER-README.txt"
     readme.write_text(
-        f"DEAD SPACE MOBILE PC installation payload - 20261115-{release_label}\n\n"
+        f"DEAD SPACE MOBILE PC installation payload - {release_date}-{release_label}\n\n"
         "This directory is embedded inside the installation EXE. It is not a\n"
         "user-facing floating package.\n\n"
         "Program files default to %LOCALAPPDATA%\\Programs\\DeadSpaceLegacy.\n"
@@ -220,6 +225,11 @@ def main() -> int:
             "dev-docs/PC-DISTRIBUTION-LAYOUT.md",
         }
     )
+    tracked_sources = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "src", "res/overlay", "tools/pc-runtime", "tools/pc-installer"],
+        cwd=repo,
+    ).decode("utf-8")
+    source_names.update(name for name in tracked_sources.split("\0") if name)
     source_hashes = {}
     for name in sorted(source_names):
         path = repo / name
@@ -228,7 +238,14 @@ def main() -> int:
 
     build_info_path = output / "Game/build-info.json"
     build_info = read_json(build_info_path)
+    for sibling_key in ("native_pdb_guid", "native_pdb_age"):
+        build_info.pop(sibling_key, None)
     build_info.update(
+        native_build_head=args.implementation_commit,
+        native_source_provenance="Staged runtime and PDB from the supplied implementation commit.",
+        installer_implementation_commit=args.implementation_commit,
+        native_pdb_sha256=sha(output / "Game/touchHLE.pdb"),
+        source_sha256=source_hashes,
         implementation_commit=args.implementation_commit,
         native_implementation_commit=args.implementation_commit,
         launcher_implementation_commit=args.implementation_commit,

@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$ProgramDirectory,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
-    [string]$ReleaseLabel = 'R4.9-pre'
+    [string]$ReleaseLabel = 'R4.9-pre',
+    [ValidatePattern('^[0-9]{8}$')][string]$ReleaseDate = '20261115'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,7 +30,7 @@ if (Test-Path -LiteralPath (Join-Path $programDirectory 'Assets/texture-packs'))
 New-Item -ItemType Directory -Path $outputDirectory | Out-Null
 $programZip = Join-Path $outputDirectory 'program-payload.zip'
 $uninstaller = Join-Path $outputDirectory 'DeadSpace-Uninstall.exe'
-$installer = Join-Path $outputDirectory ("DEAD-SPACE-MOBILE-PC-Installer-20261115-" + $ReleaseLabel + ".exe")
+$installer = Join-Path $outputDirectory ("DEAD-SPACE-MOBILE-PC-Installer-" + $ReleaseDate + "-" + $ReleaseLabel + ".exe")
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem

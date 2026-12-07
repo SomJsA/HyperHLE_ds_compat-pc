@@ -17,7 +17,7 @@ namespace DeadSpaceUi
         internal const string ProjectUrl = "https://github.com/" + Repository;
         internal const string ReleaseUrl = ProjectUrl + "/releases/latest";
         internal const string ApiUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
-        internal const string CurrentTag = "20261115-r4.9-pre";
+        internal const string CurrentTag = "20261208-r5.9";
 
         internal sealed class Result { internal string State, Tag; }
         private static Result FromTag(string tag)
