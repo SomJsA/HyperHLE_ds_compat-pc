@@ -24,6 +24,7 @@ namespace DeadSpaceBootstrap
                     case "edit": result = Edit(options); break;
                     case "edit-in-place": result = EditInPlace(options); break;
                     case "copy-set": result = CopySet(options); break;
+                    case "check": result = Check(options); break;
                     case "verify": result = Verify(options); break;
                     case "restore": result = Restore(options); break;
                     default: throw new InvalidDataException("未知 fixture 命令：" + command);
@@ -182,6 +183,26 @@ namespace DeadSpaceBootstrap
             {
                 { "ok", true }, { "profile", profile }, { "source", source }, { "target", target },
                 { "files", count }, { "marker", SaveSchema.MarkerPath(target) }
+            };
+        }
+
+        private static object Check(Dictionary<string, string> options)
+        {
+            string profile = Required(options, "profile");
+            string file = Path.GetFullPath(Required(options, "file"));
+            string root;
+            if (!options.TryGetValue("root", out root) || String.IsNullOrEmpty(root))
+                root = Path.GetDirectoryName(file);
+            string recorded = SaveSchema.ProfileForRoot(root);
+            if (recorded != null && !String.Equals(recorded, profile, StringComparison.Ordinal))
+                throw new InvalidDataException("资料根绑定 " + recorded + "，拒绝 " + profile);
+            var document = new SaveDocument(file);
+            SaveSchema.Validate(document, profile);
+            return new Dictionary<string, object>
+            {
+                { "ok", true }, { "profile", profile }, { "file", file },
+                { "marker", recorded ?? "missing" }, { "sha256", document.Sha256 },
+                { "level", document.Values["current_level/level_id"].Value }
             };
         }
 

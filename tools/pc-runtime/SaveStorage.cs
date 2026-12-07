@@ -25,10 +25,6 @@ namespace DeadSpaceBootstrap
 
         internal static void RequireStopped()
         {
-            // Isolated fixture/editor tests may share the machine with another
-            // DSH worktree; the caller explicitly confirms it owns the target
-            // directory. The normal launcher never sets this.
-            if (Environment.GetEnvironmentVariable("TOUCHHLE_SAVE_EDITOR_ALLOW_GAME_RUNNING") == "1") return;
             var processes = Process.GetProcessesByName("touchHLE");
             try { if (processes.Length != 0) throw new IOException("请先退出全部游戏进程，再切换或迁移存档。"); }
             finally { foreach (var process in processes) process.Dispose(); }
