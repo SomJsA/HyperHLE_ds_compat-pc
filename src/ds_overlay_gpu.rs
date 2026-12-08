@@ -74,11 +74,20 @@ impl State {
         gles: &mut dyn GLES,
         size: (u32, u32),
         rotation: Matrix<2>,
+        viewport: (u32, u32, u32, u32),
     ) {
         let _stutter_span = crate::ds_stutter_probe::Span::new(9, 0);
         if !enabled() {
             return;
         }
+        let (_, _, width, height) = viewport;
+        // On tall outputs the scene's rotated source and physical viewport
+        // can differ. Lay out the HUD upright in actual output pixels.
+        let (size, rotation) = if crate::ds_arbitrary_aspect::armed() && width < height {
+            ((height, width), Matrix::z_rotation(std::f32::consts::FRAC_PI_2))
+        } else {
+            (size, rotation)
+        };
         self.draw_cards(gles, size, rotation, &cards(size.0, size.1));
     }
 

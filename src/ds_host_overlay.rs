@@ -379,12 +379,34 @@ struct Card {
     opacity: f32,
 }
 
-pub(crate) fn compose(pixels: &mut [u8], raw_w: u32, raw_h: u32) {
+pub(crate) fn compose(
+    pixels: &mut [u8],
+    raw_w: u32,
+    raw_h: u32,
+    orientation: crate::window::DeviceOrientation,
+    upright_viewport: Option<(u32, u32)>,
+) {
     if pixels.len() != raw_w as usize * raw_h as usize * 4 {
         return;
     }
-    for card in cards(raw_w, raw_h) {
-        card.image.composite(pixels, raw_w, raw_h, card.left, card.top, card.scale, card.opacity);
+    let layout = upright_viewport.map(|(width, height)| (height, width)).unwrap_or((raw_w, raw_h));
+    for card in cards(layout.0, layout.1) {
+        match orientation {
+            crate::window::DeviceOrientation::Portrait => card.image.composite_upright(
+                pixels, (raw_w, raw_h), upright_viewport.unwrap_or((raw_w, raw_h)),
+                (card.left, card.top), card.scale, card.opacity, false,
+            ),
+            crate::window::DeviceOrientation::PortraitUpsideDown => card.image.composite_upright(
+                pixels, (raw_w, raw_h), upright_viewport.unwrap_or((raw_w, raw_h)),
+                (card.left, card.top), card.scale, card.opacity, true,
+            ),
+            crate::window::DeviceOrientation::LandscapeRight => card.image.composite(
+                pixels, raw_w, raw_h, card.left, card.top, card.scale, card.opacity, false,
+            ),
+            crate::window::DeviceOrientation::LandscapeLeft => card.image.composite(
+                pixels, raw_w, raw_h, card.left, card.top, card.scale, card.opacity, true,
+            ),
+        }
         crate::ds_perf::text_card_submission(false);
     }
 }

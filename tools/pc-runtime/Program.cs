@@ -704,9 +704,10 @@ namespace DeadSpaceBootstrap
                     && Int32.TryParse(aspectParts[1], out aspectHeight)
                     && aspectWidth > 0 && aspectHeight > 0)
                 {
-                    int portraitHeight = (int)Math.Round(320.0 * aspectWidth / aspectHeight);
-                    if (portraitHeight < 320) portraitHeight = 320;
-                    aspectScreenSize = "320x" + portraitHeight;
+                    double scale = 320.0 / Math.Min(aspectWidth, aspectHeight);
+                    int guestWidth = (int)Math.Round(aspectHeight * scale);
+                    int guestHeight = (int)Math.Round(aspectWidth * scale);
+                    aspectScreenSize = guestWidth + "x" + guestHeight;
                 }
             }
             int cap = fpsCap.SelectedIndex == 0 ? 30 : (fpsCap.SelectedIndex == 1 ? 60 : (fpsCap.SelectedIndex == 2 ? 70 : 0));

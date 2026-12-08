@@ -1360,7 +1360,18 @@ pub const CLASSES: ClassExports = objc_classes! {
             .readback_fbo = Some(readback_fbo);
         {
             let _profile = crate::ds_perf::Timer::new(crate::ds_perf::Stage::Overlay);
-            crate::ds_host_overlay::compose(&mut pixels_vec, width, height);
+            let (orientation, upright_viewport) = env.window.as_ref().map(|window| {
+                let (_, _, view_width, view_height) = window.viewport();
+                let orientation = window.current_rotation();
+                let upright = crate::ds_arbitrary_aspect::armed()
+                    && matches!(
+                        orientation,
+                        crate::window::DeviceOrientation::Portrait
+                            | crate::window::DeviceOrientation::PortraitUpsideDown
+                    );
+                (orientation, upright.then_some((view_width, view_height)))
+            }).unwrap_or((crate::window::DeviceOrientation::LandscapeRight, None));
+            crate::ds_host_overlay::compose(&mut pixels_vec, width, height, orientation, upright_viewport);
         }
         present_pixels(env, drawable, pixels_vec, width, height);
 
@@ -1827,7 +1838,7 @@ unsafe fn present_renderbuffer_es2(
     let processed=crate::gles::present::draw_present_processed_quad(
         gles,present_state,&m,Some(source_size),viewport,false).drawn;
     if !processed { gles.DrawArrays(gles2::TRIANGLES,0,6); }
-    text_overlay.draw(gles,source_size,rotation_matrix);
+    text_overlay.draw(gles,source_size,rotation_matrix,viewport);
     crate::gles::present::maybe_capture_present_backbuffer(gles,viewport);
 
 

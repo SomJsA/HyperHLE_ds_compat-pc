@@ -23,9 +23,69 @@ impl CachedCard {
         Self { width, height, first_center, pixels }
     }
 
-    pub fn composite(&self, frame: &mut [u8], raw_w: u32, raw_h: u32, left: u32, top: u32, scale: f32, opacity: f32) {
+    /// Draw in output-pixel coordinates on a GL readback that will be
+    /// presented without rotation. GL stores its bottom row first.
+    /// `flipped` reverses both raw axes (PortraitUpsideDown) relative to the
+    /// upright baseline.
+    pub fn composite_upright(
+        &self,
+        frame: &mut [u8],
+        raw: (u32, u32),
+        viewport: (u32, u32),
+        origin: (u32, u32),
+        scale: f32,
+        opacity: f32,
+        flipped: bool,
+    ) {
+        let (raw_width, raw_height) = raw;
+        let (view_width, view_height) = viewport;
+        if frame.len() != raw_width as usize * raw_height as usize * 4
+            || raw_width == 0 || raw_height == 0 || view_width == 0 || view_height == 0
+            || !scale.is_finite() || scale <= 0.0
+        {
+            return;
+        }
+        let (left, top) = (origin.0 as f32, origin.1 as f32);
+        let scale_x = raw_width as f32 / view_width as f32;
+        let scale_y = raw_height as f32 / view_height as f32;
+        let first_x = (left * scale_x).floor() as u32;
+        let first_y = (top * scale_y).floor() as u32;
+        let last_x = (((left + self.width as f32 * scale) * scale_x).ceil() as u32).min(raw_width);
+        let last_y = (((top + self.height as f32 * scale) * scale_y).ceil() as u32).min(raw_height);
+        for y in first_y..last_y {
+            let source_y = ((((y as f32 + 0.5) / scale_y) - top) / scale).floor();
+            if source_y < 0.0 || source_y >= self.height as f32 {
+                continue;
+            }
+            let row = if flipped {
+                y as usize * raw_width as usize
+            } else {
+                (raw_height - 1 - y) as usize * raw_width as usize
+            };
+            for x in first_x..last_x {
+                let source_x = ((((x as f32 + 0.5) / scale_x) - left) / scale).floor();
+                if source_x < 0.0 || source_x >= self.width as f32 {
+                    continue;
+                }
+                let from = (source_x as usize * self.height as usize + source_y as usize) * 4;
+                let col = if flipped { (raw_width - 1 - x) as usize } else { x as usize };
+                let to = (row + col) * 4;
+                let alpha = (self.pixels[from + 3] as f32 / 255.0 * opacity).clamp(0.0, 1.0);
+                for channel in 0..3 {
+                    frame[to + channel] = (self.pixels[from + channel] as f32 * alpha
+                        + frame[to + channel] as f32 * (1.0 - alpha)).round() as u8;
+                }
+                frame[to + 3] = 255;
+            }
+        }
+    }
+
+    /// Draw a card transposed into the raw readback. This is the accepted
+    /// LandscapeRight baseline; `flipped` reverses both raw axes for
+    /// LandscapeLeft so the card lands upright on the physical screen.
+    pub fn composite(&self, frame: &mut [u8], raw_w: u32, raw_h: u32, left: u32, top: u32, scale: f32, opacity: f32, flipped: bool) {
         if frame.len() != raw_w as usize * raw_h as usize * 4 || !(scale > 0.0) { return; }
-        if scale == 1.0 && opacity == 1.0 {
+        if scale == 1.0 && opacity == 1.0 && !flipped {
             // With byte alpha and opacity=1 the exact result has denominator
             // 255 (never a half-integer). Integer rounding therefore matches
             // the old floating-point blend while avoiding three round() calls
@@ -49,11 +109,11 @@ impl CachedCard {
         let dh = (self.height as f32 * scale).max(1.0) as u32;
         for x in 0..dw {
             let sx = (x as f32 / scale) as u32;
-            let raw_y = left + x;
+            let raw_y = if flipped { raw_h - 1 - (left + x) } else { left + x };
             if sx >= self.width || raw_y >= raw_h { continue; }
             for y in 0..dh {
                 let sy = (y as f32 / scale) as u32;
-                let raw_x = top + y;
+                let raw_x = if flipped { raw_w - 1 - (top + y) } else { top + y };
                 if sy >= self.height || raw_x >= raw_w { continue; }
                 let from = ((sx * self.height + sy) * 4) as usize;
                 let to = ((raw_y * raw_w + raw_x) * 4) as usize;
@@ -70,6 +130,43 @@ impl CachedCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upright_card_uses_viewport_scale_and_bottom_up_readback() {
+        let pixels = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+        let card = CachedCard::new(2, 2, 0.0, &pixels);
+        let mut frame = [0; 4 * 2 * 4];
+        card.composite_upright(&mut frame, (4, 2), (8, 2), (2, 0), 1.0, 1.0, false);
+        assert_eq!(&frame[4..8], &[255, 255, 0, 255]);
+        assert_eq!(&frame[20..24], &[0, 255, 0, 255]);
+        assert_eq!(frame.iter().filter(|&&value| value != 0).count(), 5);
+    }
+    #[test]
+    fn asymmetric_corners_follow_orientation_mapping() {
+        // 2x2 card: red(0,0), green(1,0), blue(0,1), yellow(1,1).
+        let pixels = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+        let card = CachedCard::new(2, 2, 0.0, &pixels);
+        let reverse = |f: &[u8]| {
+            let mut out = [0u8; 16];
+            for y in 0..2 {
+                for x in 0..2 {
+                    let from = ((1 - y) * 2 + (1 - x)) * 4;
+                    let to = (y * 2 + x) * 4;
+                    out[to..to + 4].copy_from_slice(&f[from..from + 4]);
+                }
+            }
+            out
+        };
+        let mut right = [0u8; 16];
+        card.composite(&mut right, 2, 2, 0, 0, 1.0, 1.0, false);
+        let mut left = [0u8; 16];
+        card.composite(&mut left, 2, 2, 0, 0, 1.0, 1.0, true);
+        assert_eq!(left, reverse(&right));
+        let mut upright = [0u8; 16];
+        card.composite_upright(&mut upright, (2, 2), (2, 2), (0, 0), 1.0, 1.0, false);
+        let mut upside = [0u8; 16];
+        card.composite_upright(&mut upside, (2, 2), (2, 2), (0, 0), 1.0, 1.0, true);
+        assert_eq!(upside, reverse(&upright));
+    }
     fn reference(frame: &mut [u8], rw: u32, rh: u32, image: &[u8], w: u32, h: u32, left: u32, top: u32, scale: f32, opacity: f32) {
         for y in 0..(h as f32 * scale).max(1.0) as u32 {
             for x in 0..(w as f32 * scale).max(1.0) as u32 {
@@ -94,7 +191,7 @@ mod tests {
                     let mut expected: Vec<u8> = (0..20*21*4).map(|i| ((i*13)%256) as u8).collect();
                     let mut actual = expected.clone();
                     reference(&mut expected,20,21,&image,13,7,left,top,scale,opacity);
-                    card.composite(&mut actual,20,21,left,top,scale,opacity);
+                    card.composite(&mut actual,20,21,left,top,scale,opacity,false);
                     assert_eq!(actual,expected,"scale={scale} alpha={opacity} at={left},{top}");
                 }
             }
@@ -109,7 +206,7 @@ mod tests {
         for _ in 0..24 { reference(&mut frame,2160,3840,&image,1800,300,100,100,1.0,1.0); }
         let old=start.elapsed();
         let start=std::time::Instant::now();
-        for _ in 0..24 { card.composite(&mut frame,2160,3840,100,100,1.0,1.0); }
+        for _ in 0..24 { card.composite(&mut frame,2160,3840,100,100,1.0,1.0,false); }
         let new=start.elapsed();
         println!("4K card blend, 24 frames: previous={old:?}, contiguous={new:?}, ratio={:.3}",old.as_secs_f64()/new.as_secs_f64());
         assert!(frame.iter().any(|v|*v!=127));
