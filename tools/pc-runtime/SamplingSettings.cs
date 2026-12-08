@@ -51,7 +51,11 @@ namespace DeadSpaceBootstrap
                 {
                     int guestWidth = 0, guestHeight = 0;
                     PcRenderResolution.GuestExtentForOutput(width, height, out guestWidth, out guestHeight);
-                    return checked(scale * guestWidth) + " x " + checked(scale * guestHeight);
+                    // Preview uses the final visible landscape order: the
+                    // startup --screen-size keeps guestWidth x guestHeight
+                    // (pre-rotation), while the visible canvas is the rotated
+                    // guestHeight x guestWidth.
+                    return checked(scale * guestHeight) + " x " + checked(scale * guestWidth);
                 }
             }
             return ResourceRenderSize(scale);
