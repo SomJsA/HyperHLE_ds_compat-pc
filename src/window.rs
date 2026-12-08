@@ -1955,7 +1955,7 @@ impl Window {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .and_then(NonZeroU32::new)
             .unwrap_or(scale_hack);
-        let host_screen_size = options.host_screen_size.map(normalize_portrait_size);
+        let host_screen_size = options.host_screen_size;
         // TODO: some apps specify their orientation in Info.plist, we could use
         // that here.
         let device_family = options.device_family.unwrap_or(DeviceFamily::iPhone);
@@ -1966,8 +1966,9 @@ impl Window {
             mode => mode,
         };
         let fullscreen = requested_window_mode != DsWindowMode::Windowed;
-        let portrait_screen_size =
-            host_screen_size.unwrap_or_else(|| device_family.portrait_size());
+        let portrait_screen_size = host_screen_size
+            .map(normalize_portrait_size)
+            .unwrap_or_else(|| device_family.portrait_size());
         log!(
             "[DSwindow] mode={} output={} scale_hack={} present_scale={}",
             match requested_window_mode {
@@ -5473,7 +5474,10 @@ impl Window {
             return;
         }
 
-        if !self.fullscreen && !Self::rotatable_fullscreen() {
+        if !self.fullscreen
+            && !Self::rotatable_fullscreen()
+            && !(crate::ds_arbitrary_aspect::armed() && self.windowed_output_size.is_some())
+        {
             let (width, height) = if Self::rotatable_fullscreen() {
                 set_sdl2_orientation(new_orientation);
                 rotate_fullscreen_size(new_orientation, self.window.size())
@@ -5532,6 +5536,13 @@ impl Window {
 
     pub fn screen_size(&self) -> (u32, u32) {
         self.host_screen_size
+            .map(|size| {
+                if crate::ds_arbitrary_aspect::armed() {
+                    size
+                } else {
+                    normalize_portrait_size(size)
+                }
+            })
             .unwrap_or_else(|| self.device_family.portrait_size())
     }
 
@@ -5584,9 +5595,17 @@ impl Window {
     /// The aspect ratio of this region always reflects the guest app's view of
     /// the world, but the scale and orientation might not.
     pub fn viewport(&self) -> (u32, u32, u32, u32) {
+        let extent = self.screen_size();
+        // The game may pick portrait for its virtual device on a tall output.
+        // Keep the selected physical viewport independent of that rotation.
+        let viewport_orientation = if crate::ds_arbitrary_aspect::armed() && extent.0 > extent.1 {
+            DeviceOrientation::LandscapeRight
+        } else {
+            self.device_orientation
+        };
         let (app_width, app_height) = size_for_orientation_from_size(
-            self.screen_size(),
-            self.device_orientation,
+            extent,
+            viewport_orientation,
             self.present_scale,
         );
         if !self.fullscreen && !Self::rotatable_fullscreen() && self.windowed_output_size.is_none()

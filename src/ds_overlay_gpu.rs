@@ -80,12 +80,18 @@ impl State {
         if !enabled() {
             return;
         }
+        let (_, _, width, height) = viewport;
         // Desktop cards belong to the output. Reversing the guest's
         // landscape texture must not reverse the already upright UI.
-        let rotation = if viewport.2 > viewport.3 {
-            Matrix::z_rotation(std::f32::consts::FRAC_PI_2)
+        // On tall outputs the scene's rotated source and physical viewport
+        // can differ; lay out the HUD upright in actual output pixels.
+        let (size, rotation) = if crate::ds_arbitrary_aspect::armed() && width < height {
+            ((height, width), Matrix::z_rotation(std::f32::consts::FRAC_PI_2))
+        } else if width > height {
+            (size, Matrix::z_rotation(std::f32::consts::FRAC_PI_2))
         } else {
-            rotation
+            (size, rotation)
+        };
         };
         self.draw_cards(gles, size, rotation, &cards(size.0, size.1));
     }

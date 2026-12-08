@@ -81,6 +81,14 @@ const BASE_ASPECT: f32 = DEAD_SPACE_BASE_ASPECT;
 /// The app computes the aspect from integer display extents, so allow for the
 /// one-pixel rounding of odd portrait sizes.
 const ASPECT_TOLERANCE: f32 = 0.01;
+// Original BL instructions in CameraController ApplyPerspective, SetFOV,
+// SetAspect and SetClip that call m3g::Camera::SetPerspective.
+const CAMERA_CONTROLLER_CALLS: [(u32, u32); 4] = [
+    (0x0007_a41c, 0xeb11_80c4),
+    (0x0007_a458, 0xeb11_80b5),
+    (0x0007_a494, 0xeb11_80a6),
+    (0x0007_a4d0, 0xeb11_8097),
+];
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -112,7 +120,8 @@ pub(crate) fn armed() -> bool {
 
 /// The requested effective portrait extent (logical points). This is the same
 /// value `--screen-size=` parses into `Options::host_screen_size`, which is
-/// already normalised to (short, long).
+/// already normalised to (short, long). The extent is the pre-rotation guest
+/// size; the visible landscape aspect is derived from it at presentation.
 pub(crate) fn requested_screen(env: &Environment) -> Option<(u32, u32)> {
     if armed() {
         env.options.host_screen_size
@@ -149,12 +158,12 @@ pub(crate) fn prime(env: &mut Environment) {
         return;
     }
     let Some((width, height)) = env.options.host_screen_size else {
-        echo!("[DSaspect] opt-in requires --screen-size=WxH (portrait extent); unchanged");
+        echo!("[DSaspect] opt-in requires --screen-size=WxH (before rotation); unchanged");
         return;
     };
-    if width == 0 || height == 0 || width > height {
+    if width == 0 || height == 0 {
         echo!(
-            "[DSaspect] --screen-size={}x{} is not a portrait-or-square extent; unchanged",
+            "[DSaspect] --screen-size={}x{} has a zero extent; unchanged",
             width,
             height
         );
@@ -165,6 +174,14 @@ pub(crate) fn prime(env: &mut Environment) {
         echo!("[DSaspect] unknown original SetPerspective; unchanged");
         return;
     }
+    if width > height
+        && !CAMERA_CONTROLLER_CALLS
+            .iter()
+            .all(|&(address, instruction)| word(env, address) == Some(instruction))
+    {
+        echo!("[DSaspect] unknown original camera controller; tall viewport unchanged");
+        return;
+    }
     env.mem.write(MutPtr::<u32>::from_bits(SITE), BKPT);
     env.cpu.invalidate_cache_range(SITE, 4);
     let state = &mut env.framework_state.opengles.ds_arbitrary_aspect;
@@ -172,9 +189,8 @@ pub(crate) fn prime(env: &mut Environment) {
     ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
     state.site = SITE;
     state.guest_size = (width, height);
-    // The engine records the *landscape* display extent (see the GameWorld
-    // constructor call to CameraController::SetAspect): for the original
-    // 320x480 panel that value is 480/320 = 1.5.
+    // Landscape presentation swaps the guest extent's two axes, even when
+    // the displayed viewport is narrower than it is tall.
     state.display_aspect = display_aspect(height, width).unwrap_or(BASE_ASPECT);
     let scale = env.options.scale_hack.get();
     let drawable = (width * scale, height * scale);
@@ -207,21 +223,30 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     let base = regs[9];
     let expected_base = regs[0].wrapping_add(0x16c);
     let mut stored_fov = original_fov_bits;
+    let mut stored_aspect = regs[2];
     let mut corrected = false;
-    if base == expected_base
-        && aspect.is_finite()
-        && (aspect - display_aspect).abs() <= ASPECT_TOLERANCE
-    {
-        if let Some(widened) = fov_degrees_for_display(fov, BASE_ASPECT, aspect) {
-            stored_fov = widened.to_bits();
-            corrected = true;
+    if base == expected_base && aspect.is_finite() {
+        // The controller orders its screen dimensions largest-first. Correct
+        // that reciprocal only on its verified gameplay camera call sites.
+        let is_reciprocal = display_aspect < 1.0
+            && CAMERA_CONTROLLER_CALLS
+                .iter()
+                .any(|&(address, _)| regs[Cpu::LR] == address + 4)
+            && (aspect - display_aspect.recip()).abs() <= ASPECT_TOLERANCE;
+        let effective_aspect = if is_reciprocal { display_aspect } else { aspect };
+        if (effective_aspect - display_aspect).abs() <= ASPECT_TOLERANCE {
+            if let Some(widened) = fov_degrees_for_display(fov, BASE_ASPECT, effective_aspect) {
+                stored_fov = widened.to_bits();
+                stored_aspect = effective_aspect.to_bits();
+                corrected = true;
+            }
         }
     }
 
     // Replay `stm sb, {r1, r2, r3}`. r1 is restored afterwards so the
     // function's observable register state stays exactly as the original.
     env.mem.write(MutPtr::<u32>::from_bits(base), stored_fov);
-    env.mem.write(MutPtr::<u32>::from_bits(base + 4), regs[2]);
+    env.mem.write(MutPtr::<u32>::from_bits(base + 4), stored_aspect);
     env.mem.write(MutPtr::<u32>::from_bits(base + 8), regs[3]);
     env.cpu.regs_mut()[Cpu::PC] = site + 4;
 
@@ -230,11 +255,12 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
         state.corrected = state.corrected.saturating_add(1);
         if state.corrected == 1 || state.corrected % 1000 == 0 {
             echo!(
-                "[DSaspect] fov corrected #{}: fov {:.3}->{:.3} deg aspect={:.5} guest={}x{}",
+                "[DSaspect] fov corrected #{}: fov {:.3}->{:.3} deg aspect={:.5}->{:.5} guest={}x{}",
                 state.corrected,
                 fov,
                 f32::from_bits(stored_fov),
                 aspect,
+                f32::from_bits(stored_aspect),
                 state.guest_size.0,
                 state.guest_size.1
             );

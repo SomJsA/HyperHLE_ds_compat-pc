@@ -600,6 +600,9 @@ namespace DeadSpaceBootstrap
 
         private void EnsureMarkerReady(bool userRequested)
         {
+            // Isolated launcher-path regression uses an explicit external IPA;
+            // never block the hidden test launch on the interactive installer.
+            if (Environment.GetEnvironmentVariable("TOUCHHLE_DS_TEST_LAUNCH") == "1") return;
             string installed = FindInstalledMarker();
             if (installed != null)
             {

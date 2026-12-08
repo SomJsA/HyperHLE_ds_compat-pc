@@ -31,6 +31,20 @@ namespace DeadSpaceBootstrap
             if (scale < 1 || scale > Int32.MaxValue) throw new ArgumentOutOfRangeException("height");
             return (int)scale;
         }
+        // Reverse guest extent for an arbitrary output: the game's short side
+        // stays 320 and the long side follows the real output aspect with the
+        // axes swapped for the pre-rotation guest extent. This is the one
+        // derivation shared by the startup --screen-size and the internal
+        // size preview.
+        internal static void GuestExtentForOutput(int outputWidth, int outputHeight, out int guestWidth, out int guestHeight)
+        {
+            if (outputWidth <= 0) throw new ArgumentOutOfRangeException("outputWidth");
+            if (outputHeight <= 0) throw new ArgumentOutOfRangeException("outputHeight");
+            int shortSide = Math.Min(outputWidth, outputHeight);
+            double scale = (double)BaseHeight / shortSide;
+            guestWidth = (int)Math.Round(outputHeight * scale);
+            guestHeight = (int)Math.Round(outputWidth * scale);
+        }
         internal static string Size(int scale)
         {
             if (scale <= 0) throw new ArgumentOutOfRangeException("scale");

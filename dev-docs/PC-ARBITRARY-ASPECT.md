@@ -1,4 +1,4 @@
-# PC 任意画幅实验（原版 1.3.34）
+﻿# PC 任意画幅实验（原版 1.3.34）
 
 2026-12-07。仅对本分支的 Windows 实验代码与本机原始 1.3.34 有效；默认路径、其它 IPA、Android 与 iOS 均不变。
 
@@ -41,7 +41,18 @@
 
 平台各自负责：真实 drawable/renderbuffer 及其在 resize/转向/split view/折叠时的重建；系统报告的安全区与由此得到的有效视口；窗口/触摸坐标到来宾视口的映射；HUD 在安全区内的放置。Windows 当前用 `Window::viewport()`/`rotation_matrix()` 完成映射，iOS/Android 接入时应调用同一 `ds_aspect_policy`，不要复制公式。Windows 只模拟矩形 drawable 与安全区，不宣称通过真实刘海/曲面/折叠中缝；安全区只能以平台实际报告为准。
 
+## 正式启动入口（launcher）
+
+普通 PC R6 启动器新增可选配置键 `arbitrary_aspect=1`（默认 0，保持 3:2）。启用时 `LaunchGame` 按用户选定的**实际输出像素**推导来宾肖像尺寸（短边固定 320，长边 `round(320 * outputW / outputH)`），传入 `--screen-size` 并设置 `TOUCHHLE_DS_ARBITRARY_ASPECT=1`；渲染倍率仍由现有 `--scale-hack` 控制并保持同一比例。`--screen-size` 只在启用该键时传入；运行时 `prime` 仍要求原版 1.3.34 bundle/version 与整段指令指纹，`UIScreen`/scale 钩子只认 `armed()`，所以其它 IPA 即使继承开关也不会被改尺寸。
+
+隔离回归入口：`DeadSpace Launcher.exe --launch --documents <私有目录>`（测试用，跳过交互式 review，子进程隐藏；保留正常 launch 路径）。证据见 `D:/DeadSpaceR6/report/arbitrary-aspect-20261207/`。
+
 ## 验收与证据
 
 - `D:/DeadSpaceR6/report/arbitrary-aspect-20261207/`：同机位 3:2 / 16:9 / 16:10 / 21:9 / 4:3 / Duo 2034x1398、左/右横屏、实际有效像素尺寸、无边缘黑条、准星圆度、HUD 布局、MAE 指标与复现命令。
 - Windows 只能模拟矩形 drawable 与居中安全区；Duo 真机异形遮罩/折叠、iOS 实际窗口尺寸变化后的重建仍是后续边界。实时窗口尺寸变化的来宾重排当前未接通（原 app 不在窗口变化时重跑布局），iOS 下一步需在 scene/window 尺寸变化时重建 drawable 并重跑布局。
+
+## 三档分辨率模式
+
+启动器新增互斥 `resolution_mode`：`native`（原味，原生画幅 1×，等比适配窗口）、`smart`（智能，按所选目标输出高计算 1080p=4×/1440p=6×/2160p=8×，仅原版 1.3.34 用真画幅）、`custom`（自定义，沿用原输出/倍率控件，`arbitrary_aspect=1` 为自定义内真画幅选择）。旧 INI 无新键时一次映射：无 `scale` → smart，`arbitrary_aspect=1` → smart，否则 custom。智能不再用物理桌面高；实测 4K 桌面 + 1080p → 4×、glViewport 1280×2276、显示 2276×1280。MSAA/AF/纹理独立。
+

@@ -30,6 +30,28 @@ namespace DeadSpaceBootstrap
                 Environment.ExitCode = QuitConfirmation.Run(processId);
                 return;
             }
+            // Isolated regression entry: reuse the normal launch path with a
+            // private documents root and no interactive reviews. The game runs
+            // hidden through the existing background-test environment.
+            if (args.Length >= 3 && args[0] == "--launch" && args[1] == "--documents")
+            {
+                try
+                {
+                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_TEST_LAUNCH", "1");
+                    var hardware = DisplayHardware.Detect();
+                    var form = new LauncherForm(AppDomain.CurrentDomain.BaseDirectory, args[2], hardware);
+                    form.Shown += delegate
+                    {
+                        form.BeginInvoke(new Action(form.LaunchForTest));
+                    };
+                    Application.Run(form);
+                }
+                catch (Exception error)
+                {
+                    File.WriteAllText(Path.Combine(args[2], "launch-error.txt"), error.ToString());
+                }
+                return;
+            }
             try { Application.Run(new LauncherForm()); }
             catch (IOException error) { MessageBox.Show("配置或资料目录暂不可用："+error.Message+"\n原有文件已保留。请检查文档目录权限或资料版本。", "资料目录", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             catch (UnauthorizedAccessException error) { MessageBox.Show("文档目录没有写入权限："+error.Message, "资料目录", MessageBoxButtons.OK, MessageBoxIcon.Error); }
@@ -96,6 +118,14 @@ namespace DeadSpaceBootstrap
         private readonly Label status = new DeadSpaceUi.UiLanguage.LocalizedLabel();
         private readonly Button languageToggle = new Button();
         private string requestedTextLanguage = "zh-tieba";
+        // Opt-in startup aspect experiment for the exact original 1.3.34.
+        // Default false keeps the accepted 3:2 path; the runtime additionally
+        // verifies the IPA bundle/version and the whole original function.
+        private bool arbitraryAspect;
+        // One effective resolution mode: native | smart | custom.
+        private string resolutionMode = "smart";
+        // Saved numeric scale choice: 0 = automatic, 1..32 = manual tier.
+        private int pendingScaleId = -1;
 
         public LauncherForm() : this(AppDomain.CurrentDomain.BaseDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DisplayHardware.Detect()) { }
@@ -350,12 +380,28 @@ namespace DeadSpaceBootstrap
             LoadTextureSettings(values);
             LoadSamplingSettings(values);
             SetCombo(scaleHack, Get(values, "scale", AutomaticRenderScale));
+            string savedScaleId = Get(values, "scale_id", "");
+            if (!Int32.TryParse(savedScaleId, out pendingScaleId))
+            {
+                string savedScaleLabel = Get(values, "scale", "");
+                pendingScaleId = ParseScaleIdLabel(savedScaleLabel);
+            }
             EnsureResolutionOption(AutomaticResolution);
             string savedResolution = Get(values, "display_resolution", AutomaticResolution);
             if (!DeadSpaceUi.UiLanguage.EquivalentLabel(savedResolution,"跟随内部") && !DeadSpaceUi.UiLanguage.EquivalentLabel(savedResolution,AutomaticResolution)) EnsureResolutionOption(savedResolution);
             SetCombo(displayResolution, savedResolution);
             SetCombo(windowMode, Get(values, "window_mode", "无边框全屏"));
             SetCombo(saveMode, Get(values, "save_mode", "文档（当前用户）"));
+            arbitraryAspect = Get(values, "arbitrary_aspect", "0") == "1";
+            string savedMode = Get(values, "resolution_mode", "");
+            if (savedMode == "native" || savedMode == "smart" || savedMode == "custom") resolutionMode = savedMode;
+            else if (!values.ContainsKey("scale")) resolutionMode = "smart";
+            else
+            {
+                string savedScale = Get(values, "scale", "");
+                bool manualScale = savedScale.Length > 0 && Char.IsDigit(savedScale[0]);
+                resolutionMode = manualScale ? "custom" : "smart";
+            }
             bool manualDiagnosticPolicy=Get(values,"diagnostic_defaults_policy","")=="manual-f7-20261107";
             playDiagnostics.Checked=manualDiagnosticPolicy && Get(values,"play_diagnostics","0")=="1";
             int detail;diagnosticDetail.SelectedIndex=Int32.TryParse(Get(values,"diagnostic_detail","2"),out detail)&&detail>=0&&detail<=2?detail:2;
@@ -456,7 +502,10 @@ namespace DeadSpaceBootstrap
                 "ipa=" + SaveIpaReference().Trim(),
                 "hardware_defaults_version=4",
                 "scale=" + scaleHack.SelectedItem,
+                "scale_id=" + (AutomaticRenderSelected ? "0" : SelectedRenderScale().ToString()),
                 "display_resolution=" + displayResolution.SelectedItem,
+                "resolution_mode=" + resolutionMode,
+                "arbitrary_aspect=" + (arbitraryAspect ? "1" : "0"),
                 "window_mode=" + windowMode.SelectedItem,
                 "save_mode=" + saveMode.SelectedItem,
                 "input_mode=" + inputMode.SelectedItem,
@@ -559,9 +608,39 @@ namespace DeadSpaceBootstrap
             info.EnvironmentVariables["TOUCHHLE_DS_GL_ENV_CACHE"] = "1";
         }
 
+        internal void LaunchForTest()
+        {
+            try
+            {
+                LaunchGame();
+                File.WriteAllText(Path.Combine(documentsDirectory, "launch-status.txt"), (status.Text ?? "") + "\n" + (renderResolutionSummary.Text ?? ""));
+                if (gameProcess != null)
+                {
+                    // Keep the launcher alive so the redirected child pipes stay
+                    // open; close when the test game exits.
+                    var watcher = new System.Threading.Thread(new System.Threading.ThreadStart(delegate
+                    {
+                        try { gameProcess.WaitForExit(); } catch (InvalidOperationException) { }
+                        try { BeginInvoke(new Action(Close)); } catch (InvalidOperationException) { }
+                    }));
+                    watcher.IsBackground = true;
+                    watcher.Start();
+                    return;
+                }
+            }
+            catch (Exception error)
+            {
+                File.WriteAllText(Path.Combine(documentsDirectory, "launch-error.txt"), error.ToString());
+            }
+            Close();
+        }
+
         private void LaunchGame()
         {
             if (diagnosticExporting || RefreshGameState()) return;
+            // Isolated launcher-path regression: skip the interactive reviews
+            // but keep the real launch path, settings and child environment.
+            bool testLaunch = Environment.GetEnvironmentVariable("TOUCHHLE_DS_TEST_LAUNCH") == "1";
             detectedHardware.RefreshDisplayResolution();
             RefreshRenderResolutionSummary();
             string ipa = ipaPath.Text.Trim();
@@ -582,12 +661,15 @@ namespace DeadSpaceBootstrap
             string texturePath;
             try { ApplyResourceCompatibility(ipa, false); }
             catch (Exception error) { status.Text = error.Message; return; }
-            ReviewUnknownCompatibility();
+            if (!testLaunch) ReviewUnknownCompatibility();
             try { texturePath = SelectedTextureRoot(); }
             catch (Exception error) { status.Text = error.Message; return; }
-            if (!ReviewFirstLaunch()) return;
-            using (var warning = new FlickerWarningForm())
-                if (warning.ShowDialog(this) != DialogResult.OK) return;
+            if (!testLaunch)
+            {
+                if (!ReviewFirstLaunch()) return;
+                using (var warning = new FlickerWarningForm())
+                    if (warning.ShowDialog(this) != DialogResult.OK) return;
+            }
             DeadSpaceResources.IpaLanguage selectedTextLanguage = SelectedLaunchTextLanguage();
             DeadSpaceResources.OverlayLanguageFiles overlayLanguageFiles = null;
             if (overlayEnabled.Checked && selectedTextLanguage != null)
@@ -609,9 +691,29 @@ namespace DeadSpaceBootstrap
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_PERF_TRACE",superMonitor.Checked ? "1" : null);
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_RUN_ID",Path.GetFileName(baseDir.TrimEnd(Path.DirectorySeparatorChar)) + ":" + RuntimeBuildTag());
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_KEY_BINDINGS", ConfigurationFile("DeadSpace-Keys.ini"));
-            int renderScale; string outputSize;
-            try { renderScale = SelectedRenderScale(); outputSize = SelectedOutputSize(); }
+            int renderScale; string outputSize; bool followOutput = false;
+            try { ResolveResolution(out outputSize, out renderScale, out followOutput); }
             catch (InvalidOperationException error) { status.Text = error.Message; return; }
+            // The startup opt-in derives the guest portrait extent from the
+            // actual selected output pixels (base short side 320), so the
+            // drawable, projection and input mapping all follow the real
+            // display aspect instead of a ratio table. Null output keeps the
+            // original 3:2 internal path.
+            string aspectScreenSize = null;
+            if (followOutput && outputSize != null)
+            {
+                string[] aspectParts = outputSize.Split('x');
+                int aspectWidth, aspectHeight;
+                if (aspectParts.Length == 2
+                    && Int32.TryParse(aspectParts[0], out aspectWidth)
+                    && Int32.TryParse(aspectParts[1], out aspectHeight)
+                    && aspectWidth > 0 && aspectHeight > 0)
+                {
+                    int guestWidth = 0, guestHeight = 0;
+                    PcRenderResolution.GuestExtentForOutput(aspectWidth, aspectHeight, out guestWidth, out guestHeight);
+                    aspectScreenSize = guestWidth + "x" + guestHeight;
+                }
+            }
             int cap = fpsCap.SelectedIndex == 0 ? 30 : (fpsCap.SelectedIndex == 1 ? 60 : (fpsCap.SelectedIndex == 2 ? 70 : 0));
             string requestedWindowMode = windowMode.SelectedIndex == 1 ? "borderless"
                 : windowMode.SelectedIndex == 2 ? "exclusive" : "window";
@@ -844,6 +946,10 @@ namespace DeadSpaceBootstrap
             if (overlayEnabled.Checked && selectedTextLanguage != null && !String.IsNullOrEmpty(selectedTextLanguage.PreferredLanguages))
                 args.Append(" --preferred-languages=").Append(selectedTextLanguage.PreferredLanguages);
             args.Append(" --stick-to-touch=30,190,120,110");
+            if (aspectScreenSize != null)
+            {
+                args.Append(" --screen-size=").Append(aspectScreenSize);
+            }
             if (fastPresent.Checked)
             {
                 args.Append(" --fast-present");
@@ -871,6 +977,11 @@ namespace DeadSpaceBootstrap
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
+                if (testLaunch)
+                {
+                    info.RedirectStandardOutput = true;
+                    info.RedirectStandardError = true;
+                }
                 ApplyGameplayEnvironment(info);
                 ApplyTextureEnvironment(info.EnvironmentVariables, texturePath);
                 ApplyFireModeEnvironment(info);
@@ -889,15 +1000,24 @@ namespace DeadSpaceBootstrap
                     info.EnvironmentVariables["LC_ALL"] = selectedTextLanguage.PreferredLanguages.Split(',')[0];
                 }
                 info.Arguments = args.ToString();
+                info.EnvironmentVariables["TOUCHHLE_DS_ARBITRARY_ASPECT"] = followOutput ? "1" : "0";
                 info.EnvironmentVariables["TOUCHHLE_DS_CONFIRM_QUIT"] = confirmQuit.Checked ? "1" : "0";
                 info.EnvironmentVariables["TOUCHHLE_DS_LAUNCHER_PATH"] = Application.ExecutablePath;
-                PrepareDefaultOptimizationEnvironment(info);
+                if (!testLaunch) PrepareDefaultOptimizationEnvironment(info);
                 VisualCompatibility.WriteEffective(ConfigurationDirectory, info);
                 PrepareStartupReview(info);
                 PreparePlayDiagnostics(info);
                 gameProcess = Process.Start(info);
+                if (testLaunch)
+                {
+                    var testLog = new StreamWriter(Path.Combine(ConfigurationDirectory, "runtime-test.log"), false, Encoding.UTF8) { AutoFlush = true };
+                    gameProcess.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) testLog.WriteLine(e.Data); };
+                    gameProcess.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) testLog.WriteLine(e.Data); };
+                    gameProcess.BeginOutputReadLine();
+                    gameProcess.BeginErrorReadLine();
+                }
                 RecordDiagnosticProcess();
-                ShowStartupReview(texturePath);
+                if (!testLaunch) ShowStartupReview(texturePath);
                 closeRequested = default(DateTime);
                 RefreshGameState();
                 status.Text = "游戏已启动；启动器保持打开。";

@@ -1360,12 +1360,18 @@ pub const CLASSES: ClassExports = objc_classes! {
             .readback_fbo = Some(readback_fbo);
         {
             let _profile = crate::ds_perf::Timer::new(crate::ds_perf::Stage::Overlay);
-            // CA rotates the whole drawable. Put the desktop text in the
-            // corresponding source orientation before it is composited.
-            let landscape_left = env.window.as_ref().is_some_and(|window| {
-                matches!(window.current_rotation(), crate::window::DeviceOrientation::LandscapeLeft)
-            });
-            crate::ds_host_overlay::compose(&mut pixels_vec, width, height, landscape_left);
+            let (orientation, upright_viewport) = env.window.as_ref().map(|window| {
+                let (_, _, view_width, view_height) = window.viewport();
+                let orientation = window.current_rotation();
+                let upright = crate::ds_arbitrary_aspect::armed()
+                    && matches!(
+                        orientation,
+                        crate::window::DeviceOrientation::Portrait
+                            | crate::window::DeviceOrientation::PortraitUpsideDown
+                    );
+                (orientation, upright.then_some((view_width, view_height)))
+            }).unwrap_or((crate::window::DeviceOrientation::LandscapeRight, None));
+            crate::ds_host_overlay::compose(&mut pixels_vec, width, height, orientation, upright_viewport);
         }
         present_pixels(env, drawable, pixels_vec, width, height);
 
@@ -1835,6 +1841,7 @@ unsafe fn present_renderbuffer_es2(
     text_overlay.draw(gles,source_size,rotation_matrix,viewport);
     #[cfg(target_os = "windows")]
     draw_es2_frontend(gles, program, present_objects.cursor_vbo, &mut state.input_prompt_atlas);
+    crate::gles::present::maybe_capture_present_backbuffer(gles,viewport);
 
     // Draw the desktop pointer after all scaling, in drawable coordinates.
     if crate::window::ds_native_pointer_enabled() {
