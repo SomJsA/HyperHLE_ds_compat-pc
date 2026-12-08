@@ -153,8 +153,8 @@ namespace DeadSpaceUi
             AddLink("R6 · IPA 兼容表 / IPA compatibility matrix",
                 ReleaseChannel.CurrentReleaseUrl);
             Add(
-                "推荐原版 1.3.34 或匹配的 marker。旧版存档按版本隔离，编辑前可备份。两款 iPad 1.3.11 的方向修订仍需玩家复验，旧 iPad 1.0.3 的菜单输入也待复验。逐版已测项目见完整兼容表。",
-                "Use the original 1.3.34 IPA or a matching marker for the best-tested setup. Legacy saves are isolated by edition and can be backed up before editing. The two iPad 1.3.11 orientation changes and older iPad 1.0.3 menu input still need player retesting. See the full compatibility matrix for each edition.", 9, false);
+                "R6 适配常见旧 IPA，可直接导入。建议使用匹配 1.3.34 的 vandal.marker。旧版存档按版本隔离，编辑前可备份。逐版验收范围见兼容表。",
+                "R6 supports direct import of common legacy IPAs. The matching 1.3.34 vandal.marker is recommended. Legacy saves are isolated by edition and can be backed up before editing. See the matrix for coverage by edition.", 9, false);
             updateStatus.AutoSize = true; updateStatus.Dock = DockStyle.Top; updateStatus.Margin = new Padding(0,6,0,8); content.Controls.Add(updateStatus);
             check.AutoSize = true; check.MinimumSize = new Size(140,36); check.FlatStyle = FlatStyle.Flat; check.Click += delegate { CheckUpdates(); }; content.Controls.Add(check);
             AddLink("查看发布列表 / Open release list", ReleaseChannel.ProjectUrl + "/releases");
