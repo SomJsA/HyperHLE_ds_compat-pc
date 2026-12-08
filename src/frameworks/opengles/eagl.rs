@@ -1841,7 +1841,6 @@ unsafe fn present_renderbuffer_es2(
     text_overlay.draw(gles,source_size,rotation_matrix,viewport);
     #[cfg(target_os = "windows")]
     draw_es2_frontend(gles, program, present_objects.cursor_vbo, &mut state.input_prompt_atlas);
-    crate::gles::present::maybe_capture_present_backbuffer(gles,viewport);
 
     // Draw the desktop pointer after all scaling, in drawable coordinates.
     if crate::window::ds_native_pointer_enabled() {
