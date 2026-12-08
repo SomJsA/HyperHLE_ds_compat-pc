@@ -704,9 +704,8 @@ namespace DeadSpaceBootstrap
                     && Int32.TryParse(aspectParts[1], out aspectHeight)
                     && aspectWidth > 0 && aspectHeight > 0)
                 {
-                    double scale = 320.0 / Math.Min(aspectWidth, aspectHeight);
-                    int guestWidth = (int)Math.Round(aspectHeight * scale);
-                    int guestHeight = (int)Math.Round(aspectWidth * scale);
+                    int guestWidth = 0, guestHeight = 0;
+                    PcRenderResolution.GuestExtentForOutput(aspectWidth, aspectHeight, out guestWidth, out guestHeight);
                     aspectScreenSize = guestWidth + "x" + guestHeight;
                 }
             }

@@ -49,8 +49,9 @@ namespace DeadSpaceBootstrap
                 int width, height;
                 if (parts.Length == 2 && Int32.TryParse(parts[0], out width) && Int32.TryParse(parts[1], out height) && width > 0 && height > 0)
                 {
-                    int portrait = (int)Math.Round(320.0 * width / height);
-                    return checked(scale * portrait) + " x " + checked(scale * PcRenderResolution.BaseHeight);
+                    int guestWidth = 0, guestHeight = 0;
+                    PcRenderResolution.GuestExtentForOutput(width, height, out guestWidth, out guestHeight);
+                    return checked(scale * guestWidth) + " x " + checked(scale * guestHeight);
                 }
             }
             return ResourceRenderSize(scale);
