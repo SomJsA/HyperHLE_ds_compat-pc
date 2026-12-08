@@ -80,13 +80,6 @@ impl CachedCard {
         }
     }
 
-    /// Draw a card transposed into the raw readback. This is the accepted
-    /// LandscapeRight baseline; `flipped` reverses both raw axes for
-    /// LandscapeLeft so the card lands upright on the physical screen.
-    pub fn composite(&self, frame: &mut [u8], raw_w: u32, raw_h: u32, left: u32, top: u32, scale: f32, opacity: f32, flipped: bool) {
-        if frame.len() != raw_w as usize * raw_h as usize * 4 || !(scale > 0.0) { return; }
-        if scale == 1.0 && opacity == 1.0 && !flipped {
-
     pub fn composite(&self, frame: &mut [u8], raw_w: u32, raw_h: u32, left: u32, top: u32, scale: f32, opacity: f32, reverse_axes: bool) {
         if frame.len() != raw_w as usize * raw_h as usize * 4 || !(scale > 0.0) { return; }
         if scale == 1.0 && opacity == 1.0 && !reverse_axes {
