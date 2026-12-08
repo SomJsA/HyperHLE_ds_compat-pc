@@ -1,7 +1,11 @@
 //! Final-output pointer geometry: its tip is the exact SDL click position.
+pub(crate) fn window_to_drawable(window: (u32, u32), drawable: (u32, u32), point: (f32, f32)) -> (f32, f32) {
+    (point.0 * drawable.0 as f32 / window.0.max(1) as f32,
+     point.1 * drawable.1 as f32 / window.1.max(1) as f32)
+}
+
 pub(crate) fn mouse_at(window:(u32,u32),drawable:(u32,u32),viewport:(u32,u32,u32,u32),mouse:(i32,i32),pressed:bool)->Option<(f32,f32,bool)> {
-    let x=mouse.0 as f32*drawable.0 as f32/window.0.max(1) as f32;
-    let y=mouse.1 as f32*drawable.1 as f32/window.1.max(1) as f32;
+    let (x, y) = window_to_drawable(window, drawable, (mouse.0 as f32, mouse.1 as f32));
     let (vx,vy,vw,vh)=viewport;
     (x>=vx as f32 && y>=vy as f32 && x<(vx+vw) as f32 && y<(vy+vh) as f32).then_some((x,y,pressed))
 }

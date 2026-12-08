@@ -1,12 +1,21 @@
 //! PC instructions use semantic actions. The window exports the same parsed
 //! assignments it uses for input, so labels also follow user remapping.
-fn controller_fire_instruction(toggle:bool,primary:&str)->String {
-    if toggle {format!("LT 瞄准，{primary} 切换主副模式，RT 开火。")}
-    else {format!("LT 瞄准，{primary} 主攻击，RT 副攻击。")}
+fn controller_fire_instruction(toggle:bool,primary:&str,chinese:bool)->String {
+    match (chinese, toggle) {
+        (true, true) => format!("LT 瞄准，{primary} 切换主副模式，RT 开火。"),
+        (true, false) => format!("LT 瞄准，{primary} 主攻击，RT 副攻击。"),
+        (false, true) => format!("Hold LT to aim, press {primary} to switch fire modes, and press RT to fire."),
+        (false, false) => format!("Hold LT to aim, press {primary} for primary fire, or RT for secondary fire."),
+    }
 }
-fn alternate_instruction(toggle:bool,hold:bool,primary:&str)->String {
-    let keyboard=if hold {"按住 Space 使用副模式，松开恢复主模式"}else{"按 Space 切换主副模式"};
-    format!("键鼠：瞄准时{keyboard}。\n手柄：{}",controller_fire_instruction(toggle,primary))
+fn alternate_instruction(toggle:bool,hold:bool,primary:&str,chinese:bool)->String {
+    let keyboard = match (chinese, hold) {
+        (true, true) => "键鼠：瞄准时按住 Space 使用副模式，松开恢复主模式。\n手柄：",
+        (true, false) => "键鼠：瞄准时按 Space 切换主副模式。\n手柄：",
+        (false, true) => "While aiming, hold Space for secondary fire and release it for primary fire.\nGamepad: ",
+        (false, false) => "While aiming, press Space to switch fire modes.\nGamepad: ",
+    };
+    format!("{keyboard}{}",controller_fire_instruction(toggle,primary,chinese))
 }
 /// Keep the catalog language for the shared zero-G card.  The old arm
 /// always rebuilt Chinese, which painted CJK squares into an English card
@@ -32,7 +41,7 @@ pub(crate) fn icon_keys(id: &str, language: &str) -> Vec<String> {
     {
         return vec!["LT".into(), "R3".into()];
     }
-    content(id, "").1
+    content_for_language(id, "", language).1
 }
 pub(crate) fn icon_kind_for(id: &str, index: usize, language: &str) -> &'static str {
     if id == "TUTORIAL_ZERO_G_JUMP_TEXT"
@@ -46,6 +55,18 @@ pub(crate) fn icon_kind_for(id: &str, index: usize, language: &str) -> &'static 
 
 
 pub(crate) fn content(id:&str,original:&str)->(String,Vec<String>) {
+    content_for_language(id, original, &crate::ds_overlay_language::catalog().language)
+}
+
+fn content_for_language(id:&str,original:&str,language:&str)->(String,Vec<String>) {
+    let chinese = language.to_ascii_lowercase().starts_with("zh");
+    // Control text is maintained in Chinese and English. Other catalogs use
+    // the English PC instructions where we override the original touch text.
+    macro_rules! instruction {
+        ($zh:literal, $en:literal $(, $arg:expr)*) => {
+            if chinese { format!($zh $(, $arg)*) } else { format!($en $(, $arg)*) }
+        };
+    }
     let k=|action:&str|crate::window::ds_prompt_key(action);
     let p=|action:&str|match crate::window::ds_prompt_button(action).as_str(){"LS"=>"L3".into(),"RS"=>"R3".into(),other=>other.to_owned()};
     // R14 settings are independent. A tutorial must never tell players to
@@ -53,25 +74,34 @@ pub(crate) fn content(id:&str,original:&str)->(String,Vec<String>) {
     let toggle=crate::window::ds_pad_mode_toggle();
     let fire=if toggle {"RT".to_owned()}else{p("primary")};
     let (text,keys):(String,Vec<String>)=match id {
-        "TUTORIAL_MOVE_TEXT" => (format!("键鼠：{} {} {} {} 移动，向前自动跑动，瞄准时步行。\n手柄：左摇杆移动，向前推至边缘奔跑。",k("forward"),k("left"),k("back"),k("right")),vec![k("forward"),k("left"),k("back"),k("right"),"左摇杆".into()]),
-        "TUTORIAL_LOOK_TEXT" | "TUTORIAL_REMOTE_SAW_TEXT" | "TUTORIAL_CORER_BEAM_TEXT" => ("移动鼠标／手柄右摇杆控制视角或武器方向。".into(),vec!["鼠标".into(),"右摇杆".into()]),
-        "TUTORIAL_AIM_TEXT" => (format!("键鼠：鼠标右键举枪并瞄准电源箱，左键开火。\n手柄：{}",controller_fire_instruction(toggle,&p("primary"))),vec!["鼠标右键".into(),"鼠标左键".into(),"LT".into(),p("primary"),"RT".into()]),
-        "TUTORIAL_FIRE_TEXT" | "TUTORIAL_CORER_TEXT" | "TUTORIAL_SAW_SHOT_TEXT" => (format!("瞄准后按鼠标左键／手柄 {} 开火。瞄准敌人的肢体，杀起来更快。",fire),vec!["鼠标左键".into(),fire]),
-        "TUTORIAL_ALT_FIRE_PC_TEXT" | "TUTORIAL_ALT_FIRE_TEXT" | "TUTORIAL_TILT_BUTTON" => (alternate_instruction(toggle,crate::window::ds_keyboard_alt_hold(),&p("primary")),vec!["Space".into(),"LT".into(),p("primary"),"RT".into()]),
-        "TUTORIAL_KINESIS_TEXT" => (format!("对准物体，按 {}／手柄 {} 使用动态牵引。瞄准后按鼠标左键／{} 发射物体。",k("kinesis"),p("kinesis"),fire),vec![k("kinesis"),p("kinesis"),"鼠标左键".into(),fire]),
-        "TUTORIAL_STASIS_TEXT" => (format!("瞄准门，按 {}／手柄 {} 发射静滞能量。",k("stasis"),p("stasis")),vec![k("stasis"),p("stasis")]),
-        "TUTORIAL_RELOAD_TEXT" => (format!("按 {}／手柄 {} 装弹。",k("reload"),p("reload")),vec![k("reload"),p("reload")]),
-        "TUTORIAL_MELEE_TEXT" => (format!("靠近电源箱，按 {}／手柄 {} 打开箱子，再按 {}／{} 挥动等离子锯。",k("interact"),p("interact"),k("melee"),p("melee")),vec![k("interact"),p("interact"),k("melee"),p("melee")]),
-        "TUTORIAL_PLASMA_SAW_TEXT" | "TUTORIAL_STOMP_TEXT" => (format!("靠近目标，按 {}／手柄 {}，根据当前提示挥动等离子锯或踩踏。",k("interact"),p("interact")),vec![k("interact"),p("interact")]),
-        "TUTORIAL_QUICK_TURN_TEXT" => (format!("按 {}／手柄 {} 快速转身 180 度。",k("quick_turn"),p("quick_turn")),vec![k("quick_turn"),p("quick_turn")]),
+        "TUTORIAL_MOVE_TEXT" => (instruction!("键鼠：{} {} {} {} 移动，向前自动跑动，瞄准时步行。\n手柄：左摇杆移动，向前推至边缘奔跑。", "Use {} {} {} {} to move. Move forward to run and aim to walk.\nGamepad: move with the left stick. Push it fully forward to run.", k("forward"),k("left"),k("back"),k("right")),vec![k("forward"),k("left"),k("back"),k("right"),"左摇杆".into()]),
+        "TUTORIAL_LOOK_TEXT" | "TUTORIAL_REMOTE_SAW_TEXT" | "TUTORIAL_CORER_BEAM_TEXT" => (instruction!("移动鼠标／手柄右摇杆控制视角或武器方向。", "Move the mouse or the right stick to look around or steer the weapon."),vec!["鼠标".into(),"右摇杆".into()]),
+        "TUTORIAL_AIM_TEXT" => (instruction!("键鼠：鼠标右键举枪并瞄准电源箱，左键开火。\n手柄：{}", "Hold the right mouse button to aim at the power box, and left-click to fire.\nGamepad: {}", controller_fire_instruction(toggle,&p("primary"),chinese)),vec!["鼠标右键".into(),"鼠标左键".into(),"LT".into(),p("primary"),"RT".into()]),
+        "TUTORIAL_FIRE_TEXT" | "TUTORIAL_CORER_TEXT" | "TUTORIAL_SAW_SHOT_TEXT" => (instruction!("瞄准后按鼠标左键／手柄 {} 开火。瞄准敌人的肢体，杀起来更快。", "While aiming, left-click or press {} on the gamepad to fire. Aim for enemy limbs.", fire),vec!["鼠标左键".into(),fire]),
+        "TUTORIAL_ALT_FIRE_PC_TEXT" | "TUTORIAL_ALT_FIRE_TEXT" | "TUTORIAL_TILT_BUTTON" => (alternate_instruction(toggle,crate::window::ds_keyboard_alt_hold(),&p("primary"),chinese),vec!["Space".into(),"LT".into(),p("primary"),"RT".into()]),
+        "TUTORIAL_KINESIS_TEXT" => (instruction!("对准物体，按 {}／手柄 {} 使用动态牵引。瞄准后按鼠标左键／{} 发射物体。", "Aim at an object and press {} or {} on the gamepad to grab it with kinesis. Aim and left-click or press {} to throw it.", k("kinesis"),p("kinesis"),fire),vec![k("kinesis"),p("kinesis"),"鼠标左键".into(),fire]),
+        "TUTORIAL_STASIS_TEXT" => (instruction!("瞄准门，按 {}／手柄 {} 发射静滞能量。", "Aim at the door and press {} or {} on the gamepad to fire stasis.", k("stasis"),p("stasis")),vec![k("stasis"),p("stasis")]),
+        "TUTORIAL_RELOAD_TEXT" => (instruction!("按 {}／手柄 {} 装弹。", "Press {} or {} on the gamepad to reload.", k("reload"),p("reload")),vec![k("reload"),p("reload")]),
+        "TUTORIAL_MELEE_TEXT" => (instruction!("靠近电源箱，按 {}／手柄 {} 打开箱子，再按 {}／{} 挥动等离子锯。", "Approach the power box and open it with {} or gamepad {}. Then press {} or gamepad {} to swing the Plasma Saw.", k("interact"),p("interact"),k("melee"),p("melee")),vec![k("interact"),p("interact"),k("melee"),p("melee")]),
+        "TUTORIAL_PLASMA_SAW_TEXT" => (instruction!("按 {}／手柄 {} 挥动等离子锯。", "Press {} or {} on the gamepad to swing the Plasma Saw.", k("melee"),p("melee")),vec![k("melee"),p("melee")]),
+        "TUTORIAL_STOMP_TEXT" => (instruction!("靠近目标，按 {}／手柄 {} 踩踏。", "Approach the target and press {} or {} on the gamepad to stomp.", k("interact"),p("interact")),vec![k("interact"),p("interact")]),
+        "TUTORIAL_QUICK_TURN_TEXT" => (instruction!("按 {}／手柄 {} 快速转身 180 度。", "Press {} or {} on the gamepad to turn 180 degrees.", k("quick_turn"),p("quick_turn")),vec![k("quick_turn"),p("quick_turn")]),
         "TUTORIAL_LOCATOR_TEXT" => {
             let mut keys=crate::window::ds_locator_prompt_keys();
-            let text=format!("按 {}／手柄 {} 显示定位路线及当前任务。",keys.join(" / "),p("locator"));
+            let text=instruction!("按 {}／手柄 {} 显示定位路线及当前任务。", "Press {} or {} on the gamepad to show the locator route and current objective.", keys.join(" / "),p("locator"));
             keys.push(p("locator")); (text,keys)
         },
-        "TUTORIAL_BENCH_TEXT" | "TUTORIAL_STORE_TEXT" => (format!("靠近设施，按 {}／手柄 {} 打开界面。\n{}",k("interact"),p("interact"),if id.contains("BENCH"){"使用能量节点升级 RIG 和武器。"}else{"购买护服、弹药和能量节点。"}),vec![k("interact"),p("interact")]),
-        "TUTORIAL_WEAPON_SELECT_TEXT" => (format!("{} 等离子切割器 / {} 切割锯 / {} 线性枪 / {} 岩石取芯器 / {} 大脉冲。\n手柄 ↑等离子 / →切割锯 / ↓线性枪 / ←岩石；长按任一方向约450ms选大脉冲。",k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5")),vec![k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5"),"十字键".into()]),
-        "TUTORIAL_ZERO_G_JUMP_TEXT" => zero_g_instruction(original, &k("zero_gravity_jump"), &crate::ds_overlay_language::catalog().language),
+        "TUTORIAL_BENCH_TEXT" | "TUTORIAL_STORE_TEXT" => {
+            let hint = match (chinese, id) {
+                (true, "TUTORIAL_BENCH_TEXT") => "使用能量节点升级 RIG 和武器。",
+                (true, _) => "购买护服、弹药和能量节点。",
+                (false, "TUTORIAL_BENCH_TEXT") => "Use Power Nodes to upgrade your RIG and weapons.",
+                (false, _) => "Buy suits, ammunition, and Power Nodes.",
+            };
+            (instruction!("靠近设施，按 {}／手柄 {} 打开界面。\n{}", "Approach the station and press {} or {} on the gamepad to use it.\n{}", k("interact"),p("interact"),hint),vec![k("interact"),p("interact")])
+        },
+        "TUTORIAL_WEAPON_SELECT_TEXT" => (instruction!("{} 等离子切割器 / {} 切割锯 / {} 线性枪 / {} 岩石取芯器 / {} 大脉冲。\n手柄 ↑等离子 / →切割锯 / ↓线性枪 / ←岩石；长按任一方向约450ms选大脉冲。", "{} Plasma Cutter / {} Ripper / {} Line Gun / {} Core Extractor / {} Heavy Pulse Rifle.\nD-pad: up for Plasma Cutter, right for Ripper, down for Line Gun, left for Core Extractor. Hold any direction to select the Heavy Pulse Rifle.", k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5")),vec![k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5"),"十字键".into()]),
+        "TUTORIAL_ZERO_G_JUMP_TEXT" => zero_g_instruction(original, &k("zero_gravity_jump"), language),
         _ => (original.to_owned(),Vec::new()),
     };(text,keys)
 }
@@ -97,7 +127,7 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
     use super::*;
     #[test] fn fire_tutorial_preserves_all_four_r14_mode_combinations(){
         for toggle in [false,true] {for hold in [false,true] {
-            let text=alternate_instruction(toggle,hold,"Y");
+            let text=alternate_instruction(toggle,hold,"Y",true);
             assert!(text.contains(if hold {"按住 Space"}else{"按 Space 切换"}));
             assert!(text.contains(if toggle {"Y 切换主副模式，RT 开火"}else{"Y 主攻击，RT 副攻击"}));
             assert!(!text.contains(if toggle {"Y 主攻击"}else{"Y 切换主副模式"}));
@@ -109,9 +139,29 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
     }
     #[test] fn pc_control_tutorials_do_not_instruct_touch_or_tilt(){
         for id in ["MOVE","LOOK","AIM","FIRE","MELEE","STASIS","KINESIS","LOCATOR","RELOAD","ALT_FIRE","WEAPON_SELECT","ZERO_G_JUMP"]{
-            let(t,icons)=content(&format!("TUTORIAL_{id}_TEXT"),"触摸屏幕");
+            let(t,icons)=content_for_language(&format!("TUTORIAL_{id}_TEXT"),"触摸屏幕","zh-tieba");
             for forbidden in ["点击屏幕","滑动屏幕","摇晃设备","倾斜设备","触摸屏幕"]{assert!(!t.contains(forbidden),"{id}: {t}");}
             assert!(!icons.is_empty());
+        }
+    }
+    #[test] fn every_pc_control_override_uses_readable_english_and_keeps_its_caps() {
+        let ids = ["MOVE_TEXT","LOOK_TEXT","REMOTE_SAW_TEXT","CORER_BEAM_TEXT","AIM_TEXT",
+            "FIRE_TEXT","CORER_TEXT","SAW_SHOT_TEXT","ALT_FIRE_PC_TEXT","ALT_FIRE_TEXT",
+            "TILT_BUTTON","KINESIS_TEXT","STASIS_TEXT","RELOAD_TEXT","MELEE_TEXT",
+            "PLASMA_SAW_TEXT","STOMP_TEXT","QUICK_TURN_TEXT","LOCATOR_TEXT","BENCH_TEXT",
+            "STORE_TEXT","WEAPON_SELECT_TEXT","ZERO_G_JUMP_TEXT"];
+        let latin = include_bytes!("../touchHLE_fonts/LiberationSans-Regular.ttf");
+        let font = crate::font::Font::from_vec(latin.to_vec()).unwrap();
+        for id in ids {
+            let id = format!("TUTORIAL_{id}");
+            let (en, caps) = content_for_language(&id, "UNCHANGED", "en-original");
+            let (zh, zh_caps) = content_for_language(&id, "UNCHANGED", "zh-tieba");
+            assert_ne!(en, "UNCHANGED", "{id}");
+            assert!(en.is_ascii() && en.chars().filter(|c| !c.is_whitespace())
+                .all(|c| font.glyph_id_for_char(c as u16).0 != 0), "{id}: {en}");
+            assert!(zh.chars().any(|c| !c.is_ascii()), "{id}: {zh}");
+            assert_eq!(caps, zh_caps, "{id}");
+            assert!(!caps.is_empty(), "{id}");
         }
     }
     #[test] fn zero_g_card_follows_english_catalog_and_uses_r3(){

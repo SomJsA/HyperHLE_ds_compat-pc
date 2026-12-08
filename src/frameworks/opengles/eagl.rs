@@ -1360,7 +1360,12 @@ pub const CLASSES: ClassExports = objc_classes! {
             .readback_fbo = Some(readback_fbo);
         {
             let _profile = crate::ds_perf::Timer::new(crate::ds_perf::Stage::Overlay);
-            crate::ds_host_overlay::compose(&mut pixels_vec, width, height);
+            // CA rotates the whole drawable. Put the desktop text in the
+            // corresponding source orientation before it is composited.
+            let landscape_left = env.window.as_ref().is_some_and(|window| {
+                matches!(window.current_rotation(), crate::window::DeviceOrientation::LandscapeLeft)
+            });
+            crate::ds_host_overlay::compose(&mut pixels_vec, width, height, landscape_left);
         }
         present_pixels(env, drawable, pixels_vec, width, height);
 
@@ -1827,9 +1832,9 @@ unsafe fn present_renderbuffer_es2(
     let processed=crate::gles::present::draw_present_processed_quad(
         gles,present_state,&m,Some(source_size),viewport,false).drawn;
     if !processed { gles.DrawArrays(gles2::TRIANGLES,0,6); }
-    text_overlay.draw(gles,source_size,rotation_matrix);
-    crate::gles::present::maybe_capture_present_backbuffer(gles,viewport);
-
+    text_overlay.draw(gles,source_size,rotation_matrix,viewport);
+    #[cfg(target_os = "windows")]
+    draw_es2_frontend(gles, program, present_objects.cursor_vbo, &mut state.input_prompt_atlas);
 
     // Draw the desktop pointer after all scaling, in drawable coordinates.
     if crate::window::ds_native_pointer_enabled() {
@@ -1865,6 +1870,8 @@ unsafe fn present_renderbuffer_es2(
         // — skip for now if no separate cursor shader.
         let _ = pressed;
     }
+
+    crate::gles::present::maybe_capture_present_backbuffer(gles,viewport);
 
     for value in saved_attributes { value.restore(gles); }
 
@@ -1923,6 +1930,58 @@ unsafe fn present_renderbuffer_es2(
     // Drain the queue so the guest only ever observes errors it actually
     // caused, matching the real-device contract.
     while gles.GetError() != 0 {}
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn draw_es2_frontend(
+    gles: &mut dyn GLES,
+    program: PresentProgram,
+    vertex_buffer: GLuint,
+    atlas: &mut Option<GLuint>,
+) {
+    use crate::gles::{ds_input_prompts, gles2_raw as gl};
+
+    let focus = crate::ds_frontend_controller::overlay();
+    let (positions, texcoords) = ds_input_prompts::geometry();
+    if focus.is_empty() && positions.is_empty() {
+        return;
+    }
+
+    gles.UseProgram(program.program);
+    gles.BindBuffer(gl::ARRAY_BUFFER, vertex_buffer);
+    gles.EnableVertexAttribArray(program.a_pos as _);
+    if !focus.is_empty() {
+        gles.DisableVertexAttribArray(program.a_uv as _);
+        gles.VertexAttribPointer(program.a_pos as _, 2, gl::FLOAT, gl::FALSE, 0, std::ptr::null());
+        for (vertices, [red, green, blue, alpha]) in focus {
+            gles.BufferData(gl::ARRAY_BUFFER, std::mem::size_of_val(&vertices) as _, vertices.as_ptr().cast(), gl::STREAM_DRAW);
+            gles.Uniform4f(program.u_solid, red, green, blue, alpha);
+            gles.DrawArrays(gl::TRIANGLES, 0, (vertices.len() / 2) as _);
+        }
+        gles.Uniform4f(program.u_solid, 0.0, 0.0, 0.0, 0.0);
+    }
+
+    if positions.is_empty() {
+        return;
+    }
+    gles.ActiveTexture(gl::TEXTURE0);
+    let Some(texture) = ds_input_prompts::ensure_atlas(gles, atlas) else {
+        return;
+    };
+    let vertices: Vec<_> = positions.chunks_exact(2).zip(texcoords.chunks_exact(2))
+        .map(|(point, uv)| [point[0], point[1], uv[0], uv[1]])
+        .collect();
+    let identity = crate::matrix::Matrix::<4>::identity();
+    gles.UniformMatrix4fv(program.u_tex_mat, 1, gl::FALSE, identity.columns().as_ptr().cast());
+    gles.BindTexture(gl::TEXTURE_2D, texture);
+    gles.BufferData(gl::ARRAY_BUFFER, std::mem::size_of_val(vertices.as_slice()) as _, vertices.as_ptr().cast(), gl::STREAM_DRAW);
+    gles.EnableVertexAttribArray(program.a_uv as _);
+    gles.VertexAttribPointer(program.a_pos as _, 2, gl::FLOAT, gl::FALSE, 16, std::ptr::null());
+    gles.VertexAttribPointer(program.a_uv as _, 2, gl::FLOAT, gl::FALSE, 16, 8usize as *const _);
+    gles.Enable(gl::BLEND);
+    gles.BlendFuncSeparate(gl::ONE, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+    gles.DrawArrays(gl::TRIANGLES, 0, vertices.len() as _);
+    gles.Disable(gl::BLEND);
 }
 
 unsafe fn prepare_es1_source_framebuffer(gl: &mut dyn GLES, state: &mut TransferState) -> GLuint {
@@ -2019,6 +2078,8 @@ struct TransferState {
     texture_size: Option<(GLint, GLint)>,
     es1_texture: Option<(GLuint, GLint, GLint)>,
     es1_source_fbo: GLuint,
+    #[cfg(target_os = "windows")]
+    input_prompt_atlas: Option<GLuint>,
 }
 
 impl TransferState {
@@ -2031,6 +2092,10 @@ impl TransferState {
             gl.DeleteBuffers(1, &objects.cursor_vbo);
         }
         if let Some(program) = self.program.take() { gl.DeleteProgram(program.program); }
+        #[cfg(target_os = "windows")]
+        if let Some(texture) = self.input_prompt_atlas.take().filter(|texture| *texture != 0) {
+            gl.DeleteTextures(1, &texture);
+        }
         if let Some((texture, _, _)) = self.es1_texture.take() { gl.DeleteTextures(1, &texture); }
         if self.es1_source_fbo != 0 {
             gl.DeleteFramebuffersOES(1, &self.es1_source_fbo);

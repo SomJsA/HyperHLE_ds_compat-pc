@@ -23,9 +23,9 @@ impl CachedCard {
         Self { width, height, first_center, pixels }
     }
 
-    pub fn composite(&self, frame: &mut [u8], raw_w: u32, raw_h: u32, left: u32, top: u32, scale: f32, opacity: f32) {
+    pub fn composite(&self, frame: &mut [u8], raw_w: u32, raw_h: u32, left: u32, top: u32, scale: f32, opacity: f32, reverse_axes: bool) {
         if frame.len() != raw_w as usize * raw_h as usize * 4 || !(scale > 0.0) { return; }
-        if scale == 1.0 && opacity == 1.0 {
+        if scale == 1.0 && opacity == 1.0 && !reverse_axes {
             // With byte alpha and opacity=1 the exact result has denominator
             // 255 (never a half-integer). Integer rounding therefore matches
             // the old floating-point blend while avoiding three round() calls
@@ -47,14 +47,16 @@ impl CachedCard {
         }
         let dw = (self.width as f32 * scale).max(1.0) as u32;
         let dh = (self.height as f32 * scale).max(1.0) as u32;
-        for x in 0..dw {
+        for x in 0..dw.min(raw_h.saturating_sub(left)) {
             let sx = (x as f32 / scale) as u32;
-            let raw_y = left + x;
-            if sx >= self.width || raw_y >= raw_h { continue; }
-            for y in 0..dh {
+            if sx >= self.width { continue; }
+            let row = left + x;
+            let raw_y = if reverse_axes { raw_h - 1 - row } else { row };
+            for y in 0..dh.min(raw_w.saturating_sub(top)) {
                 let sy = (y as f32 / scale) as u32;
-                let raw_x = top + y;
-                if sy >= self.height || raw_x >= raw_w { continue; }
+                if sy >= self.height { continue; }
+                let column = top + y;
+                let raw_x = if reverse_axes { raw_w - 1 - column } else { column };
                 let from = ((sx * self.height + sy) * 4) as usize;
                 let to = ((raw_y * raw_w + raw_x) * 4) as usize;
                 let a = (self.pixels[from + 3] as f32 / 255.0 * opacity).clamp(0.0, 1.0);
@@ -94,12 +96,29 @@ mod tests {
                     let mut expected: Vec<u8> = (0..20*21*4).map(|i| ((i*13)%256) as u8).collect();
                     let mut actual = expected.clone();
                     reference(&mut expected,20,21,&image,13,7,left,top,scale,opacity);
-                    card.composite(&mut actual,20,21,left,top,scale,opacity);
+                    card.composite(&mut actual,20,21,left,top,scale,opacity,false);
                     assert_eq!(actual,expected,"scale={scale} alpha={opacity} at={left},{top}");
                 }
             }
         }
     }
+    #[test]
+    fn left_landscape_reverses_both_raw_axes_and_clips() {
+        let card = CachedCard::new(3, 2, 0.0, &[
+            255, 0, 0, 255, 0, 255, 0, 255, 12, 34, 56, 255,
+            0, 0, 255, 255, 255, 255, 0, 255, 65, 43, 21, 255,
+        ]);
+        let mut right = [0; 4 * 3 * 4];
+        let mut left = [0; 4 * 3 * 4];
+        card.composite(&mut right, 4, 3, 1, 3, 1.0, 1.0, false);
+        card.composite(&mut left, 4, 3, 1, 3, 1.0, 1.0, true);
+        assert_eq!(&left[16..20], &[255, 0, 0, 255]);
+        assert_eq!(&left[0..4], &[0, 255, 0, 255]);
+        for (pixel, expected) in left.chunks_exact(4).zip(right.chunks_exact(4).rev()) {
+            assert_eq!(pixel, expected);
+        }
+    }
+
     #[test]
     fn compare_4k_cached_card_blend_cost() {
         let image: Vec<u8> = (0..1800*300*4).map(|i| ((i*37+19)%256) as u8).collect();
@@ -109,7 +128,7 @@ mod tests {
         for _ in 0..24 { reference(&mut frame,2160,3840,&image,1800,300,100,100,1.0,1.0); }
         let old=start.elapsed();
         let start=std::time::Instant::now();
-        for _ in 0..24 { card.composite(&mut frame,2160,3840,100,100,1.0,1.0); }
+        for _ in 0..24 { card.composite(&mut frame,2160,3840,100,100,1.0,1.0,false); }
         let new=start.elapsed();
         println!("4K card blend, 24 frames: previous={old:?}, contiguous={new:?}, ratio={:.3}",old.as_secs_f64()/new.as_secs_f64());
         assert!(frame.iter().any(|v|*v!=127));

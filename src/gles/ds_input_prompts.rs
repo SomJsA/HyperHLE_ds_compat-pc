@@ -93,7 +93,7 @@ fn sprite(
     uv.extend_from_slice(&[u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1]);
 }
 
-fn geometry() -> (Vec<f32>, Vec<f32>) {
+pub(crate) fn geometry() -> (Vec<f32>, Vec<f32>) {
     let english = english_ui();
     let (_, size) = atlas();
     let (controls, navigation) = ui::prompt_controls();
@@ -124,6 +124,17 @@ fn geometry() -> (Vec<f32>, Vec<f32>) {
             // Continue/Alt labels remain visible on the native pause HUD.
             sprite(&mut vertices, &mut uv, *icon, x, 294., height, english, size);
             x += icon.width(height, english) + 3.;
+        }
+        if let Some(rect) = navigation {
+            let direction = if keyboard { Icon::Arrows } else { Icon::Dpad };
+            let prompts = confirm.iter().copied().chain([direction, Icon::Select]);
+            let width = prompts.clone().map(|icon| icon.width(height, english) + 4.).sum::<f32>() - 4.;
+            let at = ui::key_row_anchor_width(rect, false, width);
+            let mut x = at.x;
+            for icon in prompts {
+                sprite(&mut vertices, &mut uv, icon, x, at.y, height, english, size);
+                x += icon.width(height, english) + 4.;
+            }
         }
         return (vertices, uv);
     }
@@ -195,70 +206,75 @@ fn image(sheet: &'static [u8], size: (u32, u32)) -> Result<Image, String> {
     Image::from_bytes(sheet)
 }
 
-/// Existing present callers restore guest GL state. Atlas names are never
-/// shared across unshared contexts and disappear when their context is freed.
-pub(super) unsafe fn draw(gles: &mut dyn GLES) {
+/// The caller owns one atlas cache per actual GL context.
+pub(crate) unsafe fn ensure_atlas(gles: &mut dyn GLES, cached: &mut Option<u32>) -> Option<u32> {
+    if let Some(texture) = *cached {
+        return (texture != 0).then_some(texture);
+    }
     let (sheet_bytes, sheet_size) = atlas();
-    let (vertices, uv) = geometry();
-    if vertices.is_empty() {
-        return;
-    }
-    let Some(cached) = gles.input_prompt_atlas().map(|slot| *slot) else {
-        return;
+    let image = match image(sheet_bytes, sheet_size) {
+        Ok(image) => image,
+        Err(error) => {
+            *cached = Some(0);
+            echo!("[DSinput-atlas] decode failed: {error}");
+            return None;
+        }
     };
-    if cached == Some(0) {
-        return;
-    }
     let mut binding = 0;
     let mut unpack = 0;
     gles.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut binding);
     gles.GetIntegerv(gl::UNPACK_ALIGNMENT, &mut unpack);
     gles.PixelStorei(gl::UNPACK_ALIGNMENT, 1);
-    let texture = if let Some(texture) = cached {
-        texture
-    } else {
-        let image = match image(sheet_bytes, sheet_size) {
-            Ok(image) => image,
-            Err(error) => {
-                echo!("[DSinput-atlas] decode failed: {error}");
-                *gles.input_prompt_atlas().unwrap() = Some(0);
-                gles.PixelStorei(gl::UNPACK_ALIGNMENT, unpack);
-                return;
-            }
-        };
-        let mut texture = 0;
-        gles.GenTextures(1, &mut texture);
-        gles.BindTexture(gl::TEXTURE_2D, texture);
-        for p in [gl::TEXTURE_MIN_FILTER, gl::TEXTURE_MAG_FILTER] {
-            gles.TexParameteri(gl::TEXTURE_2D, p, gl::LINEAR as _);
-        }
-        for p in [gl::TEXTURE_WRAP_S, gl::TEXTURE_WRAP_T] {
-            gles.TexParameteri(gl::TEXTURE_2D, p, gl::CLAMP_TO_EDGE as _);
-        }
-        gles.TexImage2D(
-            gl::TEXTURE_2D,
-            0,
-            gl::RGBA as _,
-            sheet_size.0 as _,
-            sheet_size.1 as _,
-            0,
-            gl::RGBA,
-            gl::UNSIGNED_BYTE,
-            image.pixels().as_ptr().cast(),
-        );
-        let error = gles.GetError();
-        if error != gl::NO_ERROR {
-            gles.DeleteTextures(1, &texture);
-            *gles.input_prompt_atlas().unwrap() = Some(0);
-            gles.BindTexture(gl::TEXTURE_2D, binding as _);
-            gles.PixelStorei(gl::UNPACK_ALIGNMENT, unpack);
-            echo!("[DSinput-atlas] upload failed error={error:#x}");
-            return;
-        }
-        *gles.input_prompt_atlas().unwrap() = Some(texture);
-        echo!("[DSinput-atlas] cached 512x256 texture; native control anchors");
-        texture
+    let mut texture = 0;
+    gles.GenTextures(1, &mut texture);
+    gles.BindTexture(gl::TEXTURE_2D, texture);
+    for p in [gl::TEXTURE_MIN_FILTER, gl::TEXTURE_MAG_FILTER] {
+        gles.TexParameteri(gl::TEXTURE_2D, p, gl::LINEAR as _);
+    }
+    for p in [gl::TEXTURE_WRAP_S, gl::TEXTURE_WRAP_T] {
+        gles.TexParameteri(gl::TEXTURE_2D, p, gl::CLAMP_TO_EDGE as _);
+    }
+    gles.TexImage2D(
+        gl::TEXTURE_2D,
+        0,
+        gl::RGBA as _,
+        sheet_size.0 as _,
+        sheet_size.1 as _,
+        0,
+        gl::RGBA,
+        gl::UNSIGNED_BYTE,
+        image.pixels().as_ptr().cast(),
+    );
+    let error = gles.GetError();
+    gles.BindTexture(gl::TEXTURE_2D, binding as _);
+    gles.PixelStorei(gl::UNPACK_ALIGNMENT, unpack);
+    if texture == 0 || error != gl::NO_ERROR {
+        gles.DeleteTextures(1, &texture);
+        *cached = Some(0);
+        echo!("[DSinput-atlas] upload failed error={error:#x}");
+        return None;
+    }
+    *cached = Some(texture);
+    echo!("[DSinput-atlas] cached {}x{} texture; native control anchors", sheet_size.0, sheet_size.1);
+    Some(texture)
+}
+
+/// Existing present callers restore guest GL state.
+pub(super) unsafe fn draw(gles: &mut dyn GLES) {
+    let (vertices, uv) = geometry();
+    if vertices.is_empty() {
+        return;
+    }
+    let Some(mut cached) = gles.input_prompt_atlas().map(|slot| *slot) else {
+        return;
     };
+    let texture = ensure_atlas(gles, &mut cached);
+    *gles.input_prompt_atlas().unwrap() = cached;
+    let Some(texture) = texture else {
+        return;
+    };
+    let mut binding = 0;
+    gles.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut binding);
     gles.BindTexture(gl::TEXTURE_2D, texture);
     gles.DisableClientState(gl::COLOR_ARRAY);
     gles.EnableClientState(gl::VERTEX_ARRAY);
@@ -276,7 +292,6 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
     gles.TexCoordPointer(2, gl::FLOAT, 0, uv.as_ptr().cast());
     gles.DrawArrays(gl::TRIANGLES, 0, (vertices.len() / 2) as _);
     gles.BindTexture(gl::TEXTURE_2D, binding as _);
-    gles.PixelStorei(gl::UNPACK_ALIGNMENT, unpack);
 }
 
 #[cfg(test)]
@@ -284,9 +299,7 @@ mod tests {
     use super::*;
     #[test]
     fn embedded_atlas_and_sprite_coordinates_agree() {
-        let image = Image::from_bytes(ATLAS).unwrap();
-        assert_eq!(image.dimensions(), SIZE);
-        for icon in [
+        let icons = [
             Icon::E,
             Icon::Q,
             Icon::Escape,
@@ -299,14 +312,20 @@ mod tests {
             Icon::Select,
             Icon::Delete,
             Icon::Start,
-        ] {
-            let r = icon.pixels();
-            assert!(r[0] + r[2] <= SIZE.0 as f32 && r[1] + r[3] <= SIZE.1 as f32);
-            let (mut vertices, mut uv) = (Vec::new(), Vec::new());
-            sprite(&mut vertices, &mut uv, icon, 10., 20., 14., english, size);
-            assert_eq!(vertices.len(), uv.len());
-            assert_eq!(vertices.len(), 12);
-            assert!(uv.iter().all(|n| *n >= 0. && *n <= 1.));
+            Icon::Press,
+            Icon::Continue,
+        ];
+        for (english, bytes, size) in [(false, ATLAS, SIZE), (true, ATLAS_EN, EN_SIZE)] {
+            assert_eq!(Image::from_bytes(bytes).unwrap().dimensions(), size);
+            for icon in icons {
+                let rect = icon.pixels(english);
+                assert!(rect[0] + rect[2] <= size.0 as f32 && rect[1] + rect[3] <= size.1 as f32);
+                let (mut vertices, mut uv) = (Vec::new(), Vec::new());
+                sprite(&mut vertices, &mut uv, icon, 10., 20., 14., english, size);
+                assert_eq!(vertices.len(), uv.len());
+                assert_eq!(vertices.len(), 12);
+                assert!(uv.iter().all(|n| *n >= 0. && *n <= 1.));
+            }
         }
     }
 }

@@ -1555,7 +1555,7 @@ pub unsafe fn present_frame(
     let mut gpu_text_selected = false;
     #[cfg(target_os="windows")]
     if let (Some(state), Some(size)) = (text_overlay, source_size) {
-        state.draw(gles, size, rotation_matrix);
+        state.draw(gles, size, rotation_matrix, viewport);
         // CA/forced CPU composition passes no GPU state. Availability alone
         // must not claim that this frame selected the GPU card path.
         gpu_text_selected = crate::ds_host_overlay::gpu_text_gate_enabled();

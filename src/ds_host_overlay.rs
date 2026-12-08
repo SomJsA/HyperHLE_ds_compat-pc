@@ -379,12 +379,12 @@ struct Card {
     opacity: f32,
 }
 
-pub(crate) fn compose(pixels: &mut [u8], raw_w: u32, raw_h: u32) {
+pub(crate) fn compose(pixels: &mut [u8], raw_w: u32, raw_h: u32, landscape_left: bool) {
     if pixels.len() != raw_w as usize * raw_h as usize * 4 {
         return;
     }
     for card in cards(raw_w, raw_h) {
-        card.image.composite(pixels, raw_w, raw_h, card.left, card.top, card.scale, card.opacity);
+        card.image.composite(pixels, raw_w, raw_h, card.left, card.top, card.scale, card.opacity, landscape_left);
         crate::ds_perf::text_card_submission(false);
     }
 }
@@ -421,8 +421,14 @@ fn pause_hint_card(raw_w:u32,raw_h:u32)->Option<Card>{
     if !h.cache.contains_key(&key){
         let font=h.font.as_ref()?;let mut pixels=vec![0u8;width as usize*height as usize*4];
         for p in pixels.chunks_exact_mut(4){p.copy_from_slice(&[5,17,23,255]);}
-        draw_text_centered(&mut pixels,width,height,font,8.5*unit,"按住 Alt：临时释放鼠标",5.0*unit,[220,248,255]);
-        draw_text_centered(&mut pixels,width,height,font,7.8*unit,"ESC / START / BACK / B：继续游戏",23.0*unit,[220,248,255]);
+        let chinese = crate::ds_overlay_language::catalog().language.to_ascii_lowercase().starts_with("zh");
+        let (release_mouse, resume) = if chinese {
+            ("按住 Alt：临时释放鼠标", "ESC / START / BACK / B：继续游戏")
+        } else {
+            ("Hold Alt to release the mouse", "ESC / START / BACK / B: Resume")
+        };
+        draw_text_centered(&mut pixels,width,height,font,8.5*unit,release_mouse,5.0*unit,[220,248,255]);
+        draw_text_centered(&mut pixels,width,height,font,7.8*unit,resume,23.0*unit,[220,248,255]);
         h.cache.insert(key.clone(),Arc::new(CachedCard::new(width,height,0.0,&pixels)));
     }
     let image=Arc::clone(h.cache.get(&key)?);
@@ -633,6 +639,8 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
             };
             let first_lines = if layer=="subtitle" {
                 crate::ds_caption_layout::wrap(&text,inner,|s|h.font.as_ref().unwrap().calculate_text_size(size,s,None).0)
+            } else if layer=="tutorial" {
+                crate::ds_caption_layout::wrap(&text,inner,|s|h.title_font.calculate_text_size(size,s,None).0)
             } else if layer=="objective" {
                 let (fitted, lines) = objective_layout(
                     h.font.as_ref().unwrap(),
@@ -647,9 +655,16 @@ fn cards(raw_w: u32, raw_h: u32) -> Vec<Card> {
                 size = fitted;
                 lines
             } else {
-                lines(if layer == "tutorial" { &h.title_font } else { h.font.as_ref().unwrap() }, size, &text, inner)
+                lines(h.font.as_ref().unwrap(), size, &text, inner)
             };
-            let second_lines = second.as_ref().map(|s| lines(h.font.as_ref().unwrap(), sub_size, s, inner)).unwrap_or_default();
+            let second_lines = second.as_deref().map(|s| {
+                let font = h.font.as_ref().unwrap();
+                if layer == "tutorial" {
+                    crate::ds_caption_layout::wrap(s, inner, |line| font.calculate_text_size(sub_size, line, None).0)
+                } else {
+                    lines(font, sub_size, s, inner)
+                }
+            }).unwrap_or_default();
             let first_step = size * 1.125 * line_height;
             let second_step = sub_size * 1.125 * line_height;
             let first_h = first_lines.len().max(style["captionMinLines"].as_u64().unwrap_or(0) as usize) as f32 * first_step;

@@ -208,8 +208,9 @@ pub(crate) fn action_rects() -> Vec<([f32; 4], bool)> {
 }
 
 pub(crate) fn navigation_rect() -> Option<[f32; 4]> {
+    let pause_menu = crate::ds_frontend_controller::pause_menu();
     let focus = FOCUS.lock().unwrap();
-    if !owns_input(&focus) || focus.modal || focus.buttons.len() < 2 {
+    if !owns_input(&focus) || (focus.modal && !pause_menu) || focus.buttons.len() < 2 {
         return None;
     }
     focus.buttons.get(focus.selected).map(|button| button.rect)

@@ -1,5 +1,5 @@
 //! Context-owned GPU textures for the same cached cards used by CPU fallback.
-//! The transposed bitmap and inverse present rotation preserve CPU placement.
+//! The transposed bitmap is mapped to upright desktop output coordinates.
 use super::{cards, CachedCard};
 #[path="ds_overlay_gpu_es2.rs"]
 mod es2;
@@ -74,11 +74,19 @@ impl State {
         gles: &mut dyn GLES,
         size: (u32, u32),
         rotation: Matrix<2>,
+        viewport: (u32, u32, u32, u32),
     ) {
         let _stutter_span = crate::ds_stutter_probe::Span::new(9, 0);
         if !enabled() {
             return;
         }
+        // Desktop cards belong to the output. Reversing the guest's
+        // landscape texture must not reverse the already upright UI.
+        let rotation = if viewport.2 > viewport.3 {
+            Matrix::z_rotation(std::f32::consts::FRAC_PI_2)
+        } else {
+            rotation
+        };
         self.draw_cards(gles, size, rotation, &cards(size.0, size.1));
     }
 

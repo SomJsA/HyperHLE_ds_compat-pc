@@ -107,6 +107,9 @@ pub(crate) fn keyboard_hints() -> bool {
         _=>INPUT_DEVICE.load(Ordering::Relaxed)!=2,
     }
 }
+pub(crate) fn last_input_was_gamepad() -> bool {
+    INPUT_DEVICE.load(Ordering::Relaxed) == 2
+}
 pub(crate) fn observe_frame(frame: u64) {
     SCENE_DIALOG_FRAME.store(frame, Ordering::Relaxed);
 }

@@ -1403,6 +1403,9 @@ pub struct Window {
     /// Relative capture, persistent click mode, and focus-recapture policy.
     ds_mouse_capture: ds_mouse_capture::CaptureState,
     ds_mouse_motion_gate: ds_mouse_capture::MotionGate,
+    // SDL_PushEvent does not change SDL_GetMouseState for a hidden test window.
+    ds_test_mouse: Option<(i32, i32)>,
+    ds_quit_committed: bool,
     ds_right_press_gate: ds_mouse_capture::RightPressGate,
     /// Temporary capture suspension after Win/focus loss. Unlike click mode,
     /// this ends automatically when the game window regains focus.
@@ -1520,11 +1523,18 @@ impl Window {
                         let (win_w,win_h)=self.window.size();
                         let px=(x*win_w as f32).round() as i32;
                         let py=(y*win_h as f32).round() as i32;
+                        let (xrel, yrel) = if ds_background_test() {
+                            let (old_x, old_y) = self.ds_test_mouse.replace((px, py))
+                                .unwrap_or((win_w as i32 / 2, win_h as i32 / 2));
+                            (px - old_x, py - old_y)
+                        } else {
+                            (0, 0)
+                        };
                         let timestamp=unsafe{sdl2_sys::SDL_GetTicks()};
                         let window_id=self.window.id();
                         let motion=sdl2::event::Event::MouseMotion{timestamp,window_id,which:0,
                             mousestate:sdl2::mouse::MouseState::from_sdl_state(0),
-                            x:px,y:py,xrel:0,yrel:0};
+                            x:px,y:py,xrel,yrel};
                         if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(motion)){echo!("[DScontrol] mouse enqueue failed: {}",error);}
                         if click {
                             for down in [true,false] {
@@ -1584,7 +1594,9 @@ impl Window {
     fn ds_confirm_quit(&mut self) -> bool {
         if env::consts::OS == "android" || std::env::var("TOUCHHLE_DS_CONFIRM_QUIT").as_deref() == Ok("0") { return true; }
         use sdl2::messagebox;
-        let recapture = self.ds_mouse_capture.gameplay_pointer(self.ds_capture_suspended, self.ds_alt_released, self.ds_gamepad_cursor_mode);
+        let recapture = !crate::ds_frontend_controller::capture_menu()
+            && !crate::ds_frontend_controller::capture_scene_dialog()
+            && self.ds_mouse_capture.gameplay_pointer(self.ds_capture_suspended, self.ds_alt_released, self.ds_gamepad_cursor_mode);
         self.ds_cancel_inputs();
         self.ds_set_mouse_capture(false, "quit confirmation");
         let fullscreen = self.window.fullscreen_state();
@@ -1797,7 +1809,9 @@ impl Window {
     }
 
     fn ds_cursor_mode_active(&self) -> bool {
-        if crate::ds_frontend_controller::capture_menu() && !self.controllers.is_empty()
+        if crate::ds_frontend_controller::capture_menu()
+            && (!ds_native_pointer_enabled() || crate::ds_frontend_controller::last_input_was_gamepad())
+            && !self.controllers.is_empty()
             && ds_input_mode() != ds_gamepad_bindings::InputMode::Keyboard { return true; }
         ds_mouse_capture::gamepad_cursor_active(
             ds_native_inputs(),
@@ -2160,6 +2174,8 @@ impl Window {
             ds_look_position: (240.0, 160.0),
             ds_mouse_capture: ds_mouse_capture::CaptureState::default(),
             ds_mouse_motion_gate: ds_mouse_capture::MotionGate::default(),
+            ds_test_mouse: None,
+            ds_quit_committed: false,
             ds_right_press_gate: ds_mouse_capture::RightPressGate::default(),
             ds_capture_suspended: false,
             ds_alt_released: false,
@@ -2306,6 +2322,12 @@ impl Window {
             // Round to match touch precision of official devices.
             (out_x.round(), out_y.round())
         }
+        fn transform_mouse_coords(window: &Window, point: (f32, f32)) -> (f32, f32) {
+            let drawable_point = crate::ds_pointer::window_to_drawable(
+                window.window.size(), window.window.drawable_size(), point,
+            );
+            transform_input_coords(window, drawable_point, false)
+        }
         fn transform_virt_accel_coords(window: &Window, (in_x, in_y): (i32, i32)) -> (f32, f32) {
             let (_, _, vw, vh) = window.viewport();
             let out_x = ((in_x as f32 / vw as f32) * 2.0 - 1.0).clamp(-1.0, 1.0);
@@ -2405,9 +2427,11 @@ impl Window {
             // while it is set the mouse stays absolute so the touch channel and
             // the user's own clicking keep working.
             let focused = unsafe { sdl2_sys::SDL_GetKeyboardFocus() == self.window.raw() };
-            let mouse_want = if self.ds_mouse_capture.forced_off
+            let mouse_want = if self.ds_quit_committed
+                || self.ds_mouse_capture.forced_off
                 || crate::ds_frontend_controller::capture_menu()
                 || crate::ds_frontend_controller::capture_scene_dialog()
+                || self.ds_menu_pointer_allowed()
                 || (ds_native_pointer_enabled() && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed))
                 || self.ds_capture_suspended
                 || self.mouse_left_button.pointer_drag()
@@ -2722,12 +2746,13 @@ impl Window {
             }
             if let E::MouseMotion { x, y, .. } = &event {
                 if crate::ds_frontend_controller::capture_menu() {
-                    let (vw,vh)=self.window.size();
-                    let (dw,dh)=self.window.drawable_size();
+                    let (mx, my) = crate::ds_pointer::window_to_drawable(
+                        self.window.size(), self.window.drawable_size(), (*x as f32, *y as f32),
+                    );
                     let (vx,vy,w,h)=self.viewport();
                     crate::ds_frontend_controller::hover(crate::ds_frontend_controller::Point{
-                        x:(*x as f32*dw as f32/vw.max(1) as f32-vx as f32)*480.0/w.max(1) as f32,
-                        y:(*y as f32*dh as f32/vh.max(1) as f32-vy as f32)*320.0/h.max(1) as f32,
+                        x:(mx-vx as f32)*480.0/w.max(1) as f32,
+                        y:(my-vy as f32)*320.0/h.max(1) as f32,
                     });
                 }
             }
@@ -2782,7 +2807,8 @@ impl Window {
                     || (!frontend_active && keyboard_mouse && !diagnostic && ds_input_mode() == InputMode::Gamepad) { continue; }
                 match event {
                     E::KeyDown{..}|E::MouseButtonDown{..}|E::MouseWheel{..}=>crate::ds_frontend_controller::note_input(true),
-                    E::MouseMotion{xrel,yrel,..} if xrel.abs()>2||yrel.abs()>2=>crate::ds_frontend_controller::note_input(true),
+                    E::MouseMotion{xrel,yrel,..} if (frontend_active && (xrel != 0 || yrel != 0))
+                        || xrel.abs()>2||yrel.abs()>2=>crate::ds_frontend_controller::note_input(true),
                     E::ControllerButtonDown{..}=>crate::ds_frontend_controller::note_input(false),
                     E::ControllerAxisMotion{value,..} if i32::from(value).abs()>=8192=>crate::ds_frontend_controller::note_input(false),
                     _=>{},
@@ -3084,6 +3110,7 @@ impl Window {
                 }
                 E::Quit { .. } => {
                     if !self.ds_confirm_quit() { continue; }
+                    self.ds_quit_committed = true;
                     Event::Quit
                 },
                 E::MouseButtonDown {
@@ -3109,7 +3136,7 @@ impl Window {
                             Event::TouchesDown(HashMap::from([(FingerId::MouseFire, coords)]))
                         }
                         ds_mouse_capture::LeftPress::Pointer(point) => {
-                            let coords = transform_input_coords(self, point, false);
+                            let coords = transform_mouse_coords(self, point);
                             echo!("[DSmouse] down win=({},{}) -> touch=({:.1},{:.1}) viewport={:?}", x, y, coords.0, coords.1, self.viewport());
                             Event::TouchesDown(HashMap::from([(FingerId::Mouse, coords)]))
                         }
@@ -3125,7 +3152,7 @@ impl Window {
                 }
                 E::MouseMotion { x, y, mousestate, .. }
                     if mousestate.left() && self.mouse_left_button.pointer_drag() => {
-                    let coords = transform_input_coords(self, (x as f32, y as f32), false);
+                    let coords = transform_mouse_coords(self, (x as f32, y as f32));
                     Event::TouchesMove(HashMap::from([(FingerId::Mouse, coords)]))
                 }
                 E::MouseButtonUp { x, y, mouse_btn: MouseButton::Left, .. } => {
@@ -3137,7 +3164,7 @@ impl Window {
                         }
                         Some(ds_mouse_capture::LeftPress::Pointer(point)) => {
                             // Origin-relative stick release must use the Down point.
-                            let coords = transform_input_coords(self, point, false);
+                            let coords = transform_mouse_coords(self, point);
                             echo!("[DSmouse] up win=({},{}) -> release at down=({:.0},{:.0}) touch=({:.1},{:.1})", x, y, point.0, point.1, coords.0, coords.1);
                             Event::TouchesUp(HashMap::from([(FingerId::Mouse, coords)]))
                         }
@@ -3264,10 +3291,12 @@ impl Window {
                         && matches!(button, sdl2::controller::Button::DPadUp
                             | sdl2::controller::Button::DPadDown
                             | sdl2::controller::Button::DPadLeft
-                            | sdl2::controller::Button::DPadRight) =>
+                            | sdl2::controller::Button::DPadRight
+                            | sdl2::controller::Button::A) =>
                 {
                     use sdl2::controller::Button as B;
-                    if matches!(event, E::ControllerButtonDown { .. }) {
+                    // The pointer poll owns A and queues its paired touch.
+                    if button != B::A && matches!(event, E::ControllerButtonDown { .. }) {
                         let step = self.ds_menu_pointer_step();
                         match button {
                             B::DPadUp => self.ds_menu_pointer_nudge(0.0, -step),
@@ -4820,7 +4849,7 @@ impl Window {
     /// press state of the analog stick-controlled virtual cursor, if it is
     /// visible.
     /// Touch-only frontends (the legacy iPhone/World/old-iPad builds) have no
-    /// mapped menu layout, so keyboard and gamepad users had no selection
+    /// current menu owner, so keyboard and gamepad users had no selection
     /// pointer at all. This host-side pointer is only active outside live
     /// gameplay and taps the game's original touch target, which is what the
     /// native frontend does for 1.3.34/1.3.11 through mapped engine calls.
@@ -4829,7 +4858,8 @@ impl Window {
             && std::env::var("TOUCHHLE_DS_MENU_POINTER").as_deref() != Ok("0")
             && ds_native_inputs()
             && !DS_NATIVE_FRONTEND.load(std::sync::atomic::Ordering::Relaxed)
-            && !crate::ds_frontend_controller::has_legacy_focus()
+            && !crate::ds_frontend_controller::capture_menu()
+            && !crate::ds_frontend_controller::capture_scene_dialog()
             && !DS_GAMEPLAY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
             && !DS_LEGACY_QTE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -5009,6 +5039,9 @@ impl Window {
     }
 
     pub fn virtual_cursor_visible_at(&self) -> Option<(f32, f32, bool)> {
+        if self.ds_quit_committed {
+            return None;
+        }
         if self.ds_menu_pointer_allowed() {
             if let Some((x, y)) = self.ds_menu_pointer {
                 return Some((x, y, self.ds_menu_pointer_pad_down));
@@ -5030,6 +5063,13 @@ impl Window {
         // Native camera look must not also draw the legacy 20px touch cursor.
         // It remains available in explicit gamepad/click cursor mode.
         if ds_native_pointer_enabled() && !self.ds_cursor_mode_active() {
+            if let Some(mouse) = self.ds_test_mouse {
+                let ui = crate::ds_frontend_controller::capture_menu()
+                    || crate::ds_frontend_controller::capture_scene_dialog();
+                return ui.then(|| crate::ds_pointer::mouse_at(
+                    self.window.size(), self.window.drawable_size(), self.viewport(), mouse, false,
+                )).flatten();
+            }
             let focused = unsafe { sdl2_sys::SDL_GetKeyboardFocus() == self.window.raw()
                 && sdl2_sys::SDL_GetMouseFocus() == self.window.raw() };
             if self.ds_mouse_capture.captured || !focused {
@@ -5044,7 +5084,7 @@ impl Window {
             // In native-pointer mode the software cursor owns the pointer even
             // when it is over letterbox space; showing the OS arrow there
             // produces the visible double-cursor bug.
-            unsafe { sdl2_sys::SDL_ShowCursor(0); }
+            unsafe { sdl2_sys::SDL_ShowCursor(i32::from(cursor.is_none())); }
             if cursor.is_some() { log_once!("[DScursor] native output pointer active; SDL click hotspot, HiDPI-aware"); }
             return cursor;
         }
