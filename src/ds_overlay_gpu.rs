@@ -92,7 +92,6 @@ impl State {
         } else {
             (size, rotation)
         };
-        };
         self.draw_cards(gles, size, rotation, &cards(size.0, size.1));
     }
 
