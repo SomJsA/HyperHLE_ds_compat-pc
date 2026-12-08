@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 using DeadSpaceResources;
@@ -107,14 +108,20 @@ namespace DeadSpaceBootstrap
             if (!unknownCompatibilityReviewPending || unknownCompatibilityReviewShown || resourceProfile == null || !resourceProfile.RequiresCompatibilityWarning) return;
             unknownCompatibilityReviewPending = false;
             unknownCompatibilityReviewShown = true;
-            string message = DeadSpaceUi.UiLanguage.English
-                ? (resourceProfile.Id == "unknown"
+            bool english = DeadSpaceUi.UiLanguage.English;
+            DialogResult choice;
+            if (resourceProfile.Id == "unknown") {
+                string message = english
                     ? "This IPA fingerprint is not recognized.\r\n\r\nThe launcher will try the program HD text layer and the experimental PC input compatibility path by default. They may be incomplete for this version.\r\n\r\nChoose Yes to try them now, or No to disable both. You can change these options later and submit the IPA fingerprint to Community issues."
-                    : "This recognized legacy IPA is not fully gameplay-verified.\r\n\r\nThe launcher will try its identified compatibility profile and the program HD text layer. Chapter-12 controls may still be incomplete for this binary.\r\n\r\nChoose Yes to try them now, or No to disable the compatibility path. You can change these options later and submit the IPA fingerprint to Community issues.")
-                : (resourceProfile.Id == "unknown"
-                    ? "这个 IPA 指纹尚未识别。\r\n\r\n启动器默认尝试程序内置高清文字组件和实验性 PC 操作兼容路径；该版本可能存在不完整行为。\r\n\r\n选择“是”立即尝试，选择“否”关闭这两项。之后仍可在启动器修改，并携带 IPA 指纹到 Community 提 issue。"
-                    : "这个已识别的旧 IPA 尚未完成游戏内全流程验收。\r\n\r\n启动器会使用已识别的兼容 profile 和程序内置高清文字组件，但该二进制的第12章操作仍可能不完整。\r\n\r\n选择“是”立即尝试，选择“否”关闭兼容路径。之后仍可在启动器修改，并携带 IPA 指纹到 Community 提 issue。");
-            DialogResult choice = MessageBox.Show(this, message, DeadSpaceUi.UiLanguage.English ? (resourceProfile.Id == "unknown" ? "Unrecognized IPA / Experimental compatibility" : "Legacy IPA / Verification warning") : (resourceProfile.Id == "unknown" ? "未识别 IPA / 实验性兼容" : "旧 IPA / 验收警告"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1);
+                    : "这个 IPA 指纹尚未识别。\r\n\r\n启动器默认尝试程序内置高清文字组件和实验性 PC 操作兼容路径；该版本可能存在不完整行为。\r\n\r\n选择“是”立即尝试，选择“否”关闭这两项。之后仍可在启动器修改，并携带 IPA 指纹到 Community 提 issue。";
+                string title = english ? "Unrecognized IPA / Experimental compatibility" : "未识别 IPA / 实验性兼容";
+                choice = MessageBox.Show(this, message, title, MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1);
+            } else {
+                using (var icon = SystemIcons.Warning.ToBitmap())
+                using (var warning = new LegacyIpaReviewForm(english, icon))
+                    choice = warning.ShowDialog(this);
+            }
             bool enabled = choice == DialogResult.Yes;
             overlayEnabled.Checked = enabled;
             nativeInputs.Checked = enabled;
@@ -201,6 +208,64 @@ namespace DeadSpaceBootstrap
             bool visible = resourceProfile != null && resourceProfile.HdText && overlayEnabled.Enabled && overlayEnabled.Checked && hdTextLanguage.Items.Count > 0;
             hdTextLanguage.Visible = hdTextLanguageLabel.Visible = visible;
             hdTextLanguage.Enabled = visible;
+        }
+    }
+
+    internal sealed class LegacyIpaReviewForm : Form
+    {
+        internal LegacyIpaReviewForm(bool english, Image warningIcon)
+        {
+            Text = english ? "Legacy IPA / Verification notice" : "旧 IPA / 验收提示";
+            Font = SystemFonts.MessageBoxFont;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            MinimizeBox = false;
+            MaximizeBox = false;
+
+            var body = new TableLayoutPanel {
+                AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2,
+                Padding = new Padding(22, 18, 22, 18), Margin = Padding.Empty,
+                BackColor = SystemColors.Window, ForeColor = SystemColors.WindowText
+            };
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            body.Controls.Add(new PictureBox {
+                Image = warningIcon, Size = new Size(36, 36), SizeMode = PictureBoxSizeMode.CenterImage,
+                Margin = Padding.Empty
+            }, 0, 0);
+            body.Controls.Add(new Label {
+                AutoSize = true, MaximumSize = new Size(455, 0), Margin = Padding.Empty, UseMnemonic = false,
+                Text = english
+                    ? "This recognized legacy IPA is still awaiting a full playthrough test.\r\n\r\nYou can enable the matching compatibility profile and the built-in HD text component. Hold Alt in game to temporarily use the mouse for single clicks.\r\n\r\nYou can change these options in the launcher and include the IPA fingerprint when reporting an issue to the community."
+                    : "这个已识别的旧 IPA 尚未完成游戏内全流程验收。\r\n\r\n可以启用对应的兼容配置和程序内置高清文字组件。游戏内按住 Alt，可以临时激活鼠标单点操作。\r\n\r\n之后仍可在启动器修改这些选项。向社区反馈时可附上 IPA 指纹。"
+            }, 1, 0);
+
+            var enable = new Button {
+                Text = english ? "Accept and enable" : "已知并启用",
+                AutoSize = true, Padding = new Padding(10, 3, 10, 3), DialogResult = DialogResult.Yes
+            };
+            var disable = new Button {
+                Text = english ? "Disable compatibility" : "关闭兼容路径",
+                AutoSize = true, Padding = new Padding(10, 3, 10, 3), DialogResult = DialogResult.No
+            };
+            var buttons = new FlowLayoutPanel {
+                AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false, Padding = new Padding(12, 7, 15, 7), Margin = Padding.Empty
+            };
+            buttons.Controls.Add(disable);
+            buttons.Controls.Add(enable);
+
+            var layout = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+            layout.Controls.Add(body, 0, 0);
+            layout.Controls.Add(buttons, 0, 1);
+            Controls.Add(layout);
+            AcceptButton = enable;
+            CancelButton = disable;
+            ActiveControl = enable;
         }
     }
 }

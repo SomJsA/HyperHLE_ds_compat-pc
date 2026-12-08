@@ -17,7 +17,7 @@ namespace DeadSpaceUi
         internal const string ProjectUrl = "https://github.com/" + Repository;
         internal const string ReleaseUrl = ProjectUrl + "/releases/latest";
         internal const string ApiUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
-        internal const string CurrentTag = "20261208-r5.9";
+        internal const string CurrentTag = "20261208-r6";
         internal const string CurrentReleaseUrl = ProjectUrl + "/releases/tag/" + CurrentTag;
 
         internal sealed class Result { internal string State, Tag; }
@@ -150,7 +150,7 @@ namespace DeadSpaceUi
             Add("原版 credits_list 制作名单保留。Dead Space 与游戏素材归 Electronic Arts 所有；各组件按各自许可证提供。", "The original credits_list is retained. Dead Space and its game assets belong to Electronic Arts; each component retains its own license.", 9, false);
             Add("检查 GitHub 更新", "GitHub updates", 13, true);
             Add("当前版本："+ReleaseChannel.CurrentTag, "Current version: "+ReleaseChannel.CurrentTag, 10, false);
-            AddLink("R5.9 预发行 · 完整 IPA 兼容表 / R5.9 pre-release · full IPA compatibility matrix",
+            AddLink("R6 · IPA 兼容表 / IPA compatibility matrix",
                 ReleaseChannel.CurrentReleaseUrl);
             Add(
                 "推荐原版 1.3.34 或匹配的 marker。旧版存档按版本隔离，编辑前可备份。两款 iPad 1.3.11 的方向修订仍需玩家复验，旧 iPad 1.0.3 的菜单输入也待复验。逐版已测项目见完整兼容表。",
