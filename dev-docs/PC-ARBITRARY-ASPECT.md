@@ -55,4 +55,3 @@
 ## 三档分辨率模式
 
 启动器新增互斥 `resolution_mode`：`native`（原味，原生画幅 1×，等比适配窗口）、`smart`（智能，按所选目标输出高计算 1080p=4×/1440p=6×/2160p=8×，仅原版 1.3.34 用真画幅）、`custom`（自定义，沿用原输出/倍率控件，`arbitrary_aspect=1` 为自定义内真画幅选择）。旧 INI 无新键时一次映射：无 `scale` → smart，`arbitrary_aspect=1` → smart，否则 custom。智能不再用物理桌面高；实测 4K 桌面 + 1080p → 4×、glViewport 1280×2276、显示 2276×1280。MSAA/AF/纹理独立。
-
