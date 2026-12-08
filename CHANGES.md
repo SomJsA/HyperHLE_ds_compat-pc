@@ -1,5 +1,17 @@
 # CHANGES
 
+## PC R6
+
+- 常见旧 IPA 按指纹识别，支持直接导入、独立存档目录及按版本适配的 PC 操作和高清文字。仍推荐匹配 1.3.34 的 `vandal.marker`。
+- 改进旧版选档、局内暂停选框和键鼠／手柄切换。修正高清文字方向、英文操作教程方块字和字幕断词。
+- 旧版 IPA 验收提示提供「已知并启用」选项，并提示按住 Alt 临时激活鼠标单点操作。
+
+- Recognizes common older IPAs by fingerprint, with direct import, isolated saves, and edition-specific PC controls and HD text. The matching 1.3.34 marker remains recommended.
+- Improves profile selection, pause-menu focus, and mouse/controller switching. Fixes HD text orientation, missing glyphs in English control tutorials, and subtitle word wrapping.
+- The legacy IPA notice offers an explicit compatibility opt-in and explains the hold-Alt mouse shortcut.
+
+[IPA 兼容表 / Compatibility matrix](ADAPTATION-STATUS.md) · [安装器与校验 / Installer and checksums](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases/tag/20261208-r6)
+
 All changes in this fork relative to its base (HyperHLE `2281c14`, itself a fork
 of touchHLE) are Dead Space 1.3.34 compatibility work. They were developed by
 running the unmodified retail IPA in the emulator and fixing each failure in turn.

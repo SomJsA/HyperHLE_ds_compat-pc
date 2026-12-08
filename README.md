@@ -1,4 +1,26 @@
-# HyperHLE
+# Dead Space Mobile Compatibility Edition · Windows
+
+死亡空间移动版 · Windows 兼容版
+
+## PC R6
+
+R6 增加常见旧 IPA 的兼容，已有原版 IPA 的用户可直接导入。首选资源仍是匹配 1.3.34 的 `vandal.marker`。逐版本的已验项目、局限和待测项目见兼容表。
+
+R6 adds support for common older IPAs. You can import your own original IPA directly. The matching 1.3.34 `vandal.marker` remains the recommended option.
+
+[R6 正式发布 / Stable release](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases/tag/20261208-r6) · [IPA 兼容表 / Compatibility matrix](ADAPTATION-STATUS.md) · [更新日志 / Changelog](CHANGES.md#pc-r6)
+
+Release 提供 Windows x64 安装器 EXE、同一安装器的无密码 ZIP、兼容表和 SHA-256 校验清单。EXE 与 ZIP 任选其一。首次安装时提供自己的原版 IPA 或匹配的 marker。覆盖升级时可留空资源来源，保留已安装的资源、配置和存档。
+
+The Release includes the Windows x64 installer, the same installer in a password-free ZIP, the compatibility matrix, and SHA-256 checksums. Choose either installer download. Supply your own original IPA or a matching marker on first install. Leave the resource field blank when upgrading an existing installation to keep its resources, settings, and saves.
+
+R6 之后，其他 IPA 不再随每个版本逐版做专项回归。仍接受 Issue 和相关发布帖评论区里的适配请求。此次适配与验证花了约一周，部分用例更久，后续没有 24 小时修复承诺。
+
+After R6, additional IPAs will no longer receive dedicated regression testing for every release. Compatibility requests are welcome in Issues or the comments on the relevant release post. This pass took about a week, with some cases taking longer. Future requests have no 24-hour turnaround commitment.
+
+[Community 问题反馈 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Community/issues/new/choose)
+
+## HyperHLE 基础项目 / Upstream project
 
 **HyperHLE** is an independent fork of the touchHLE project. To avoid any confusion with the upstream repository, please review the key characteristics and context of this fork below.
 
