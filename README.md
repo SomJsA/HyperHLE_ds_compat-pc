@@ -18,7 +18,7 @@ R6 之后，其他 IPA 不再随每个版本逐版做专项回归。仍接受 Is
 
 After R6, additional IPAs will no longer receive dedicated regression testing for every release. Compatibility requests are welcome in Issues or the comments on the relevant release post. This pass took about a week, with some cases taking longer. Future requests have no 24-hour turnaround commitment.
 
-[Community 问题反馈 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Community/issues/new/choose)
+[Community 问题反馈 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
 
 ## HyperHLE 基础项目 / Upstream project
 
