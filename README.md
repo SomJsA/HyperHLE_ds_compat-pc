@@ -1,24 +1,22 @@
-# Dead Space Mobile Compatibility Edition · Windows
+# DeadSpaceMobile-Restored · Windows x64
 
-死亡空间移动版 · Windows 兼容版
+[下载安装包 / Downloads](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
 
-## PC R6
+Windows 安装器不含游戏数据。首次安装时，从 Releases 下载 EXE 或 ZIP，任选其一。两者包含同一个安装器。升级前请备份存档，已有资源可留空来源栏。
 
-R6 增加常见旧 IPA 的兼容，已有原版 IPA 的用户可直接导入。首选资源仍是匹配 1.3.34 的 `vandal.marker`。逐版本的已验项目、局限和待测项目见兼容表。
+The Windows installer requires game data. Download either the EXE or the ZIP from Releases. Both contain the same installer. Back up your saves before updating. If your data is already installed, leave the source field blank.
 
-R6 adds support for common older IPAs. You can import your own original IPA directly. The matching 1.3.34 `vandal.marker` remains the recommended option.
+| 你想使用 / What you want | 安装时选择 / Select during setup |
+| --- | --- |
+| 高清纹理 / HD textures | [`vandal.marker`](如何获得vandal.marker.md) · 2× / 4× / 6× |
+| 原版纹理 / Original textures | 原版 iPhone 1.3.34 IPA 或[其他兼容 IPA](ADAPTATION-STATUS.md) / Original iPhone 1.3.34 IPA or [another supported IPA](ADAPTATION-STATUS.md) |
+| 复用手机安装包 / Reuse a mobile download | R8 支持从本项目的 iOS DATA IPA、Android DATA 或 HD APK 提取原版游戏。 / R8 can extract the original game from this project’s iOS DATA IPA or Android DATA or HD APK. |
 
-[R6 正式发布 / Stable release](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases/tag/20261208-r6) · [IPA 兼容表 / Compatibility matrix](ADAPTATION-STATUS.md) · [更新日志 / Changelog](CHANGES.md#pc-r6)
+[资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [R6 历史兼容表 / R6 compatibility matrix](ADAPTATION-STATUS.md) · [更新日志 / Changelog](CHANGES.md#pc-r6)
 
-Release 提供 Windows x64 安装器 EXE、同一安装器的无密码 ZIP、兼容表和 SHA-256 校验清单。EXE 与 ZIP 任选其一。首次安装时提供自己的原版 IPA 或匹配的 marker。覆盖升级时可留空资源来源，保留已安装的资源、配置和存档。
+旧版 IPA 的测试范围因版本而异。请在反馈中附上 IPA 版本和遇到问题的步骤。
 
-The Release includes the Windows x64 installer, the same installer in a password-free ZIP, the compatibility matrix, and SHA-256 checksums. Choose either installer download. Supply your own original IPA or a matching marker on first install. Leave the resource field blank when upgrading an existing installation to keep its resources, settings, and saves.
-
-R6 之后，其他 IPA 不再随每个版本逐版做专项回归。仍接受 Issue 和相关发布帖评论区里的适配请求。此次适配与验证花了约一周，部分用例更久，后续没有 24 小时修复承诺。
-
-After R6, additional IPAs will no longer receive dedicated regression testing for every release. Compatibility requests are welcome in Issues or the comments on the relevant release post. This pass took about a week, with some cases taking longer. Future requests have no 24-hour turnaround commitment.
-
-[Community 问题反馈 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
+Test coverage varies for older IPAs. Please include the IPA version and steps to reproduce when reporting issues.
 
 ## HyperHLE 基础项目 / Upstream project
 
