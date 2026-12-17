@@ -15,7 +15,7 @@ The Windows installer requires game data. Download either the EXE or the ZIP fro
 | 原版纹理 / Original textures | 原版 iPhone 1.3.34 IPA 或[其他兼容 IPA](ADAPTATION-STATUS.md) / Original iPhone 1.3.34 IPA or [another supported IPA](ADAPTATION-STATUS.md) |
 | 复用手机安装包 / Reuse a mobile download | R8 支持从本项目的 iOS DATA IPA、Android DATA 或 HD APK 提取原版游戏。 / R8 can extract the original game from this project’s iOS DATA IPA or Android DATA or HD APK. |
 
-[资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [R6 历史兼容表 / R6 compatibility matrix](ADAPTATION-STATUS.md) · [更新日志 / Changelog](CHANGES.md#pc-r6)
+[Google Drive · `vandal.marker`](https://drive.google.com/file/d/1Y3J_khnFwWAmIHUsF7dzpf3s2xiwsU7V/view?usp=sharing) · [资源镜像与 SHA-256 / Mirrors and checksums](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md) · [R6 历史兼容表 / R6 compatibility matrix](ADAPTATION-STATUS.md) · [更新日志 / Changelog](CHANGES.md#pc-r6)
 
 旧版 IPA 的测试范围因版本而异。请在反馈中附上 IPA 版本和遇到问题的步骤。
 
