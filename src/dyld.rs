@@ -390,6 +390,9 @@ fn write_return_to_host_routine(mem: &mut Mem, svc: u32) -> GuestFunction {
 }
 
 pub struct Dyld {
+    /// Guest addresses for class, single-inheritance and multiple-inheritance
+    /// type_info. Owned by this guest's linker, initialized before execution.
+    pub(crate) rtti_vtables: [u32; 3],
     /// List of host functions that have been "linked" and had SVCs assigned.
     ///
     /// The `&'static str` part here is purely for debugging and could be
@@ -427,6 +430,7 @@ impl Dyld {
 
     pub fn new() -> Dyld {
         Dyld {
+            rtti_vtables: [0; 3],
             linked_host_functions: Vec::new(),
             linked_host_dispatch: Vec::new(),
             return_to_host_routine: None,
@@ -898,9 +902,7 @@ impl Dyld {
                     _ => None,
                 };
                 if let Some(i) = rtti_index {
-                    if let Ok(mut v) = crate::libc::cxxabi::RTTI_VTABLE_ADDRS.lock() {
-                        v[i] = target.to_bits();
-                    }
+                    self.rtti_vtables[i] = target.to_bits();
                 }
                 log_dbg!("Stubbed C++ vtable {} -> {:#x}", name, target.to_bits());
                 target
@@ -1469,6 +1471,12 @@ impl Dyld {
         let raw = svc & !Self::SVC_LAZY_LINK_RET_FLAG;
         raw.checked_sub(Self::SVC_LINKED_FUNCTIONS_BASE)
             .map(|index| index as usize)
+    }
+
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    pub(crate) fn linked_svc_symbol(&self, svc: u32) -> Option<&'static str> {
+        let index = Self::linked_handler_index(svc)?;
+        self.linked_host_functions.get(index).map(|(symbol, _)| *symbol)
     }
 
     /// Resolve an already-linked host SVC without touching the lazy-link

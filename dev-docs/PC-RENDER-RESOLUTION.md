@@ -1,3 +1,16 @@
+# Windows R8 分辨率与性能测量
+
+2026-12-12 的启动器在预览、首次启动确认、启动参数和诊断文件中采用相同的分辨率规则。测试帧率时请同时记录实际游戏画面、驱动和渲染目标。启动器的值只描述请求。
+
+- 原味使用原比例和 1×。智能默认按所选输出高度计算，未指定输出时取主屏高度。自定义保留手动倍率或原有的物理屏幕匹配。显式自动匹配在物理屏幕未知时可使用明确的输出高度。
+- 原版 1.3.34 的智能模式和选择跟随输出的自定义模式按目标比例计算内部尺寸。1920 × 1080 输出使用 320 × 569 的旋转前尺寸。4× 对应横向 2276 × 1280。其他 IPA 仍走各自的基础尺寸。
+- 诊断文件中的 requested.render_scale、render_resolution.mode、reference_height、follow_output 和 requested_internal_width/height 反映本次请求。手动和原味没有自动参考高度。全屏实际分辨率和显示交付需另外核验。
+- 首次配置采用智能模式。旧用户手动选择继续有效，撤销改动会同步恢复模式、跟随输出和倍率控件。清空模板或恢复默认不会将历史模板中的手动模式当作新用户选择。
+
+回归使用 tools/tests/PcRenderResolutionTest.cs、PcDistributionLayoutTest.cs、PcEyeModeTest.cs 与 PlayDiagnosticsTest.cs。前两者分别检查模式、比例和首次安装、旧设置迁移、五种限速参数。仅用隔离目录运行。
+
+## 历史规则
+
 > PC 2026-11-04修订优先：见[PC-DISTRIBUTION-LAYOUT.md](PC-DISTRIBUTION-LAYOUT.md)。首次预置后读取配置，无启动短测；文档/DeadSpaceLegacy保存配置、进度与备份，程序/diagnostics保存新诊断，Game收纳原IPA与运行时。下文旧PC目录/短测条款仅作历史。
 
 # PC独立屏幕匹配（2026-11-03，用户明确修订）

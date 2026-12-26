@@ -14,8 +14,9 @@ namespace DeadSpaceBootstrap
         {
             Text = UiLanguage.Translate("高闪烁场景提醒");
             Font = new Font("Microsoft YaHei UI", 10.5f);
+            AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(700, 332);
+            ClientSize = new Size(700, 364);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -31,16 +32,16 @@ namespace DeadSpaceBootstrap
             var back = new Button {
                 Text = UiLanguage.Translate("返回启动器"),
                 DialogResult = DialogResult.Cancel,
-                Location = new Point(208, 278), Size = new Size(208, 36)
+                Location = new Point(208, 310), Size = new Size(208, 36)
             };
             var start = new Button {
                 Text = UiLanguage.Translate("我已了解，开始游戏"),
                 DialogResult = DialogResult.OK,
-                Location = new Point(432, 278), Size = new Size(244, 36)
+                Location = new Point(432, 310), Size = new Size(244, 36)
             };
             var tieba = new LinkLabel {
                 Text = "死亡空间贴吧汉化组 / Tieba translation group",
-                Location = new Point(24, 286), Size = new Size(176, 24),
+                Location = new Point(24, 264), Size = new Size(652, 32),
                 LinkColor = Color.FromArgb(98, 218, 232), ActiveLinkColor = Color.White,
                 AutoSize = false
             };

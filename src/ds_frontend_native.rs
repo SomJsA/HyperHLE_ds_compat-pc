@@ -4,6 +4,7 @@
 use super::{Action, Point};
 use crate::{
     abi::{CallFromHost, GuestFunction},
+    ds_frontend_layout::{WidgetCanvas, HEIGHT, WIDTH},
     mem::ConstVoidPtr,
     Environment,
 };
@@ -14,6 +15,8 @@ mod modal;
 pub(super) mod legacy;
 
 pub(super) fn modal_active()->bool {modal::active()}
+pub(super) fn store_context() -> bool { modal::store_context() }
+pub(super) fn store_page_ready() -> bool { modal::store_page_ready() }
 pub(super) fn is_pause()->bool {modal::is_pause()}
 pub(super) fn pause_resume_selected()->bool {modal::pause_resume_selected()}
 pub(super) fn modal_verified(env:&Environment)->bool {modal::verified(env)}
@@ -22,7 +25,32 @@ pub(super) fn observe_handler(env:&Environment,handler:u32){modal::observe_handl
 const CARD_PAGE_SIZE: usize = 2;
 const CARD_PAGE_SETTLE_TICKS: u8 = 6;
 const CARD_PAGE_STALE_TICKS: u8 = 24;
+const CHAPTER_SCROLL_STALE_TICKS: u8 = 240;
 const GET_ACTIVE_RECT: u32 = 0x001e_0488;
+const BACK_FOOTER: [f32; 4] = [30., 271., 60., 49.];
+const CONFIRM_FOOTER: [f32; 4] = [391., 271., 60., 49.];
+
+fn widget_canvas(env: &Environment) -> Option<WidgetCanvas> {
+    crate::ds_arbitrary_aspect::canvas(env).map(WidgetCanvas::new)
+}
+
+fn widget_rect(canvas: Option<WidgetCanvas>, id: &str, bounds: [f32; 4]) -> [f32; 4] {
+    let Some(canvas) = canvas else { return bounds; };
+    let projected = canvas.rect(bounds);
+    let valid = bounds.iter().all(|value| value.is_finite())
+        && bounds[2] > 0.0 && bounds[3] > 0.0
+        && projected[0] >= 0.0 && projected[0] + projected[2] <= WIDTH
+        && projected[1] >= 0.0 && projected[1] + projected[3] <= HEIGHT;
+    match id {
+        "BTN_OK" if !valid || bounds == CONFIRM_FOOTER => {
+            canvas.footer(CONFIRM_FOOTER, true)
+        }
+        "BTN_BACK" if !valid || bounds == BACK_FOOTER => {
+            canvas.footer(BACK_FOOTER, false)
+        }
+        _ => projected,
+    }
+}
 
 fn addresses(env: &Environment) -> Option<crate::ds_frontend_profile::Native> {
     crate::ds_frontend_profile::native(env)
@@ -146,11 +174,30 @@ struct Button {
     rect: [f32; 4],
 }
 impl Button {
+    // Visual feedback only. The game still gets the original button center
+    // for activation and the physical mouse keeps its real pointer position.
+    fn cursor_point(&self, page: u32, show_icon: bool) -> Point {
+        let [x, _, w, h] = self.rect;
+        if show_icon && page == 5
+            && matches!(self.id.as_str(), "BTN_PLAY" | "BTN_OPTIONS" | "BTN_EXTRAS" | "BTN_INFO")
+            && h > 0.0 && w >= 2.0 * h
+        {
+            // The square at the leading edge contains the icon. Keep the
+            // pointer's opaque backing away from the first letter.
+            Point::new(x + 0.4 * h, self.center().y)
+        } else {
+            self.center()
+        }
+    }
     fn center(&self) -> Point {
         Point::new(
             self.rect[0] + self.rect[2] / 2.0,
             self.rect[1] + self.rect[3] / 2.0,
         )
+    }
+    fn contains(&self, point: Point) -> bool {
+        let [x, y, width, height] = self.rect;
+        point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height
     }
     fn selector(&self) -> bool {
         self.card_index().is_some()
@@ -172,6 +219,12 @@ impl Button {
     fn card_index(&self) -> Option<usize> {
         self.id.strip_prefix("CARD_")?.parse().ok()
     }
+
+    fn uses_active_rect(&self) -> bool {
+        // The card slot already includes its parent transform. A later
+        // GetActiveRect call outside the card draw has a different origin.
+        self.widget != 0 && self.card_index().is_none()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -187,8 +240,10 @@ struct NamedWidget {
 struct CardWindow {
     kind: CardKind,
     window: u32,
+    vtable: u32,
     page: u32,
     page_count: u32,
+    columns: usize,
     cards: Vec<Button>,
 }
 
@@ -242,6 +297,7 @@ struct Live {
     difficulty: bool,
     page: u32,
     frame: u64,
+    canvas: Option<WidgetCanvas>,
     buttons: Vec<Button>,
     card_window: Option<CardWindow>,
     focus: usize,
@@ -259,6 +315,7 @@ static LIVE: Mutex<Live> = Mutex::new(Live {
     difficulty: false,
     page: super::UNKNOWN,
     frame: 0,
+    canvas: None,
     buttons: Vec::new(),
     card_window: None,
     focus: 0,
@@ -369,6 +426,76 @@ fn named_widgets_map(env: &Environment, map: u32, handler: u32) -> Vec<NamedWidg
     out
 }
 
+/// Apply the centered 480x320 CardWindow reference at a host tick, never from
+/// a breakpoint. The caller owns a mutable Environment; the whole 16-byte frame
+/// field region is checked before any typed write, and only the verified
+/// 1.3.34 CardWindow on page 12 is touched.
+pub(super) fn apply_card_reference(
+    env: &mut Environment,
+    menu_page: u32,
+    card_page: u32,
+    window: u32,
+    vtable: u32,
+) {
+    if menu_page != 12 || window == 0 || vtable == 0 {
+        return;
+    }
+    // The adaptive layout already centers SCROLL_WINDOW and its hit region
+    // on the full guest canvas. Re-centering the parent on 480 points here
+    // shifts the entire carousel a second time (133.5 points at 747x320).
+    // Even a two-column adaptive page has its own origin.
+    if env.framework_state.opengles.ds_chapter_page.is_some() {
+        return;
+    }
+    // The object must still be the same live native CardWindow: exact vtable,
+    // exact current native card page, and the whole 16-byte frame field region.
+    if word(env, window) != Some(vtable) || word(env, window + 0xa8) != Some(card_page) {
+        return;
+    }
+    if !matches!(
+        crate::ds_frontend_profile::identify(env),
+        Some(crate::ds_frontend_profile::Binary::Current134)
+    ) {
+        return;
+    }
+    let Some((width, _)) = crate::ds_arbitrary_aspect::canvas(env) else {
+        return;
+    };
+    let native_width = width as f32;
+    let reference = crate::ds_frontend_layout::WIDTH;
+    if native_width <= 0.0 || (native_width - reference).abs() <= 0.5 {
+        return;
+    }
+    let offset = (native_width - reference) * 0.5;
+    let target = [offset, 0.0, reference, crate::ds_frontend_layout::HEIGHT];
+    let current = [0x44u32, 0x48, 0x4c, 0x50].map(|at| {
+        f32::from_bits(word(env, window + at).unwrap_or(0))
+    });
+    if current == target {
+        return;
+    }
+    if env
+        .mem
+        .get_bytes_fallible(ConstVoidPtr::from_bits(window + 0x44), 16)
+        .is_none()
+    {
+        return;
+    }
+    for (at, value) in [0x44u32, 0x48, 0x4c, 0x50].into_iter().zip(target) {
+        env.mem
+            .write(crate::mem::MutPtr::<f32>::from_bits(window + at), value);
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        echo!(
+            "[DScard-ref] window={window:#x} frame {:?} -> {:?}",
+            current,
+            target
+        );
+    }
+}
+
 fn read_card_window(
     env: &Environment,
     handler: u32,
@@ -383,6 +510,10 @@ fn read_card_window(
     let kind = CardKind::for_page(page)?;
     let name = CardKind::window_name(page)?;
     let window = named.iter().find(|w| w.id == name)?.widget;
+    let rendered_geometry = match kind {
+        CardKind::Chapter => crate::ds_frontend_trace::uses_rendered_chapter_cards(env),
+        CardKind::Survival => crate::ds_frontend_trace::uses_rendered_survival_cards(env, window),
+    };
     let panel = word(env, window + 0x70).filter(|p| *p != 0)?;
     let begin = word(env, panel + 0x60).filter(|p| *p != 0)?;
     let end = word(env, panel + 0x64)?;
@@ -396,7 +527,15 @@ fn read_card_window(
     }
 
     let native_page = word(env, window + 0xa8)?;
-    let actual_pages = ((count + CARD_PAGE_SIZE - 1) / CARD_PAGE_SIZE) as u32;
+    // Survival retains the stock two-card page. A chapter page must match
+    // the live stride and page count, even if the layout hook was skipped.
+    let layout = env.framework_state.opengles.ds_chapter_page.filter(|plan| {
+        kind == CardKind::Chapter
+            && word(env, window + 0xa4) == Some(plan.stride())
+            && word(env, window + 0xac) == Some((count as u32).div_ceil(plan.columns))
+    });
+    let columns = layout.map_or(CARD_PAGE_SIZE, |page| page.columns as usize);
+    let actual_pages = count.div_ceil(columns) as u32;
     let stored_pages = word(env, window + 0xac).unwrap_or(actual_pages);
     let page_count = stored_pages.clamp(1, actual_pages);
     let current_page = native_page.min(page_count - 1);
@@ -415,21 +554,68 @@ fn read_card_window(
             id: format!("CARD_{i}"),
             widget: item,
             vtable,
-            rect: initial_rect(env, item, handler),
+            rect: if rendered_geometry {
+                crate::ds_frontend_trace::card_bounds(env, window, current_page, i, item)
+                    .unwrap_or([0.0; 4])
+            } else {
+                initial_rect(env, item, handler)
+            },
         });
     }
-    // The survival/chapter item widgets expose a shared base rect on the
-    // current build. The panel is still two columns, so use the verified
-    // two-column slots only when every item reports the same geometry.
-    let shared_rect = cards.first().map(|card| card.rect);
-    if shared_rect.is_some_and(|rect| cards.iter().all(|card| card.rect == rect)) {
-        for (i, card) in cards.iter_mut().enumerate() {
-            card.rect = if i % CARD_PAGE_SIZE == 0 {
-                [90.0, 58.0, 155.0, 170.0]
-            } else {
-                [270.0, 58.0, 155.0, 170.0]
-            };
-        }
+    if rendered_geometry {
+        return Some(CardWindow {
+            kind,
+            window,
+            vtable: word(env, window).unwrap_or(0),
+            page: current_page,
+            columns,
+            page_count,
+            cards,
+        });
+    }
+    // The native CardWindow reference is applied from the mutable host tick
+    // (`apply_card_reference`), outside breakpoints. The card item rect is read
+    // from the native widget. Keep it in guest points until the shared
+    // widget pipeline projects it alongside the other controls.
+    let reference_width = crate::ds_frontend_layout::WIDTH;
+    let native_width = crate::ds_arbitrary_aspect::canvas(env)
+        .map(|(width, _)| width as f32)
+        .unwrap_or(0.0);
+    let offset = if native_width > 0.0 {
+        (native_width - reference_width) * 0.5
+    } else {
+        0.0
+    };
+    let scale = (kind == CardKind::Chapter)
+        .then(|| crate::ds_frontend_trace::chapter_card_scale(env, window))
+        .flatten();
+    // Read the repeated slot geometry from the native card item itself. The
+    // widget's +0x44 rect is the real 155x170 card slot (the card art is inset
+    // inside it); the second column is the next native slot, so its pitch is
+    // the same native width. This avoids a second, host-authored 85/155 slot
+    // table: the displayed card and the host hit/focus rect come from the same
+    // native item rect, then the same canvas transform.
+    let native_slot = cards
+        .iter()
+        .map(|card| card.rect)
+        .find(|rect| {
+            rect.iter().all(|value| value.is_finite())
+                && rect[2] > 0.0
+                && rect[3] > 0.0
+        })?;
+    let [base_x, base_y, base_w, base_h] = native_slot;
+    let (x, y) = layout.map_or((offset + base_x, base_y), |page| {
+        ((page.left - 1) as f32, page.top as f32)
+    });
+    for (i, card) in cards.iter_mut().enumerate() {
+        let slot = (i % columns) as f32;
+        let rect = [
+            x + base_w * slot,
+            y,
+            base_w,
+            base_h,
+        ];
+        card.rect = scale.map_or(rect, |scale| scale.rect(rect));
     }
     if cards.is_empty() {
         return None;
@@ -437,7 +623,9 @@ fn read_card_window(
     Some(CardWindow {
         kind,
         window,
+        vtable: word(env, window).unwrap_or(0),
         page: current_page,
+        columns,
         page_count,
         cards,
     })
@@ -457,7 +645,39 @@ fn scan_widgets(env: &Environment, handler: u32, page: u32) -> (Vec<Button>, Opt
         .collect();
     let card_window = read_card_window(env, handler, page, &named);
     if let Some(card) = &card_window {
-        buttons.extend(card.cards.iter().cloned());
+        // The native window shows the next page's cards as clipped previews on
+        // wide screens. Only the current page's two cards are interactive; a
+        // preview must not become a hidden hit target for another page.
+        buttons.extend(
+            card.cards
+                .iter()
+                .filter(|button| {
+                    button.card_index().is_some_and(|index| card_on_page(index, card.page, card.columns))
+                        && button.rect[2] > 0.0 && button.rect[3] > 0.0
+                })
+                .cloned(),
+        );
+        // 5:6 keeps the native left page arrow but the named widget list
+        // omits it. Mirror the verified right arrow into the same live button
+        // table so chapter_arrow_hit and the rendering share one geometry.
+        if card.kind == CardKind::Chapter
+            && card.page > 0
+            && !buttons.iter().any(|b| b.id == "BTN_ARROW_LEFT")
+        {
+            if let Some(right) = buttons
+                .iter()
+                .find(|b| b.id == "BTN_ARROW_RIGHT")
+                .map(|b| b.rect)
+            {
+                let canvas = widget_canvas(env).unwrap_or_else(|| WidgetCanvas::new((480, 320)));
+                buttons.push(Button {
+                    id: "BTN_ARROW_LEFT".to_owned(),
+                    widget: 0,
+                    vtable: 0,
+                    rect: canvas.mirrored_horizontally(right),
+                });
+            }
+        }
     }
     buttons.sort_by(|a, b| {
         a.rect[1]
@@ -491,12 +711,20 @@ fn menu_ready(env: &Environment, owner: u32, page: u32, difficulty: bool) -> boo
 }
 
 fn native_card_focus(env: &Environment, card: &CardWindow) -> Option<usize> {
+    let rendered_chapter = rendered_chapter(env, card);
     card.cards.iter().find_map(|button| {
         let index = button.card_index()?;
-        (word(env, button.widget + 0x68).unwrap_or(0) != 0
-            && word(env, button.widget + 0x60) == Some(4))
-        .then_some(index)
+        let tracked = if rendered_chapter {
+            card_on_page(index, card.page, card.columns)
+        } else {
+            word(env, button.widget + 0x68).unwrap_or(0) != 0
+        };
+        (tracked && word(env, button.widget + 0x60) == Some(4)).then_some(index)
     })
+}
+
+fn rendered_chapter(env: &Environment, card: &CardWindow) -> bool {
+    card.kind == CardKind::Chapter && crate::ds_frontend_trace::uses_rendered_chapter_cards(env)
 }
 
 fn card_button(card: &CardWindow, index: usize) -> Option<&Button> {
@@ -505,36 +733,25 @@ fn card_button(card: &CardWindow, index: usize) -> Option<&Button> {
         .find(|button| button.card_index() == Some(index))
 }
 
-fn restore_card_geometry(card:&CardWindow,geometry:&mut [(u32,[f32;4])]) {
-    // Item GetActiveRect is local to its repeated parent slot. Calling it
-    // outside that draw transform returns the same origin for every card;
-    // do not overwrite the verified two-column global slots with [0,0,...].
-    let rects:Vec<_>=card.cards.iter().filter_map(|b|geometry.iter().find(|(w,_)|*w==b.widget).map(|(_,r)|*r)).collect();
-    if rects.len()>1 && rects.iter().all(|r|*r==rects[0]) {
-        for (widget,rect) in geometry {
-            if let Some(button)=card.cards.iter().find(|b|b.widget==*widget) {*rect=button.rect;}
-        }
-    }
-}
-
 fn card_indices(card: &CardWindow) -> Vec<usize> {
     card.cards.iter().filter_map(Button::card_index).collect()
 }
 
-fn card_on_page(index: usize, page: u32) -> bool {
-    index / CARD_PAGE_SIZE == page as usize
+fn card_on_page(index: usize, page: u32, columns: usize) -> bool {
+    index / columns == page as usize
 }
 
 fn default_card_focus(
     selected: Option<usize>,
     previous: Option<usize>,
     page: u32,
+    columns: usize,
     indices: &[usize],
 ) -> Option<usize> {
     selected
-        .filter(|i| card_on_page(*i, page) && indices.contains(i))
-        .or_else(|| previous.filter(|i| card_on_page(*i, page) && indices.contains(i)))
-        .or_else(|| indices.iter().copied().find(|i| card_on_page(*i, page)))
+        .filter(|i| card_on_page(*i, page, columns) && indices.contains(i))
+        .or_else(|| previous.filter(|i| card_on_page(*i, page, columns) && indices.contains(i)))
+        .or_else(|| indices.iter().copied().find(|i| card_on_page(*i, page, columns)))
         .or_else(|| indices.first().copied())
 }
 
@@ -558,13 +775,14 @@ fn card_navigation(
     focus: usize,
     current_page: u32,
     page_count: u32,
+    columns: usize,
     indices: &[usize],
 ) -> CardStep {
-    if !indices.contains(&focus) || !card_on_page(focus, current_page) {
+    if !indices.contains(&focus) || !card_on_page(focus, current_page, columns) {
         return CardStep::Stay;
     }
-    let start = current_page as usize * CARD_PAGE_SIZE;
-    let end = start.saturating_add(CARD_PAGE_SIZE);
+    let start = current_page as usize * columns;
+    let end = start.saturating_add(columns);
     match action {
         Action::Right => {
             if let Some(next) = indices.iter().copied().find(|i| *i > focus && *i < end) {
@@ -574,7 +792,7 @@ fn card_navigation(
                 if let Some(target) = indices
                     .iter()
                     .copied()
-                    .find(|i| *i >= end && card_on_page(*i, current_page + 1))
+                    .find(|i| *i >= end && card_on_page(*i, current_page + 1, columns))
                 {
                     return CardStep::Turn {
                         action,
@@ -597,7 +815,7 @@ fn card_navigation(
                     .iter()
                     .rev()
                     .copied()
-                    .find(|i| *i < start && card_on_page(*i, current_page - 1))
+                    .find(|i| *i < start && card_on_page(*i, current_page - 1, columns))
                 {
                     return CardStep::Turn {
                         action,
@@ -628,6 +846,7 @@ fn advance_pending(pending: &mut PagePending, current_page: u32) -> PendingStep 
 }
 
 pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool) {
+    let canvas = widget_canvas(env);
     let ipad = crate::ds_frontend_profile::is_ipad1311(env);
     let registration = ipad && !difficulty && page == 2;
     let handler = if registration {
@@ -646,19 +865,29 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
             }
         }
     }
+    for button in &mut buttons {
+        button.rect = widget_rect(canvas, &button.id, button.rect);
+    }
     let mut live = LIVE.lock().unwrap();
     let first_controls=live.buttons.is_empty() && !buttons.is_empty();
     let changed = live.owner != owner || live.page != page || live.difficulty != difficulty;
     let unfocused = !changed && live.focus == usize::MAX;
     let old_page = live.card_window.as_ref().map(|card| card.page);
     let old_card_focus = live.buttons.get(live.focus).and_then(Button::card_index);
+    let new_card_bounds = buttons.iter().any(|b| b.card_index().is_some())
+        && (!live.buttons.iter().any(|b| b.card_index().is_some())
+            || card_window.as_ref().is_some_and(|card| Some(card.page) != old_page));
+    if new_card_bounds {
+        live.logged = false;
+        live.geometry_logged = false;
+    }
     let selected_id = if changed {
         None
     } else {
         live.buttons.get(live.focus).map(|button| button.id.clone())
     };
     if !changed {
-        for button in &mut buttons {
+        for button in buttons.iter_mut().filter(|button| button.uses_active_rect()) {
             if let Some(old) = live.buttons.iter().find(|old| old.widget == button.widget) {
                 button.rect = old.rect;
             }
@@ -678,6 +907,7 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
     live.page = page;
     crate::ds_diagnostics::menu(crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed),page);
     live.difficulty = difficulty;
+    live.canvas = canvas;
     live.frame = super::SCENE_DIALOG_FRAME.load(std::sync::atomic::Ordering::Relaxed);
     live.buttons = buttons;
 
@@ -693,9 +923,10 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
             .pending
             .as_ref()
             .is_some_and(|pending| pending.window == card.window);
+        let rendered_chapter = rendered_chapter(env, &card);
         let target = if pending_target.is_some() {
             pending_target
-        } else if pending_waiting || unfocused {
+        } else if pending_waiting || (unfocused && !(rendered_chapter && live.cursor)) {
             None
         } else {
             let previous = if old_page == Some(card.page) {
@@ -703,10 +934,16 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
             } else {
                 None
             };
-            default_card_focus(selected, previous, card.page, &indices)
+            let (first, second) = if rendered_chapter && live.cursor {
+                (previous, selected)
+            } else {
+                (selected, previous)
+            };
+            default_card_focus(first, second, card.page, card.columns, &indices)
         };
         if let Some(index) = target {
-            if set_card_focus(&mut live, index) {
+            let moved = set_card_focus(&mut live, index);
+            if moved || (rendered_chapter && old_card_focus != Some(index) && focus_card(&live, index).is_some()) {
                 live.selection_dirty = true;
             }
         }
@@ -753,7 +990,9 @@ pub(super) fn observe(env: &Environment, owner: u32, page: u32, difficulty: bool
             live.buttons.iter().map(|b| (&b.id, b.rect)).collect::<Vec<_>>()
         );
     }
-    if let Some(card) = &live.card_window {
+    if let Some(card) = live.card_window.as_ref().filter(|card| {
+        changed || old_page != Some(card.page) || new_card_bounds
+    }) {
         echo!(
             "[DSfrontendCards] page={} kind={} cards={} visible_page={}/{}",
             live.page,
@@ -784,10 +1023,7 @@ pub(super) fn hover(point: Point) {
         .iter()
         .position(|button| {
             (live.page != 9 || mode_value(&button.id).is_some())
-                && point.x >= button.rect[0]
-                && point.x <= button.rect[0] + button.rect[2]
-                && point.y >= button.rect[1]
-                && point.y <= button.rect[1] + button.rect[3]
+                && button.contains(point)
         });
     // Both footer buttons remain clickable, but a mouse pass across them
     // must not replace the selected mode used by E/Enter/A.
@@ -798,14 +1034,27 @@ pub(super) fn hover(point: Point) {
     }
 }
 
-pub(super) fn cursor() -> Option<Point> {
+pub(super) fn chapter_arrow_hit(env: &Environment, window: u32, x: i32, y: i32) -> bool {
+    let Some(canvas) = widget_canvas(env) else { return false; };
+    let [x, y, _, _] = canvas.rect([x as f32, y as f32, 0.0, 0.0]);
+    let live = LIVE.lock().unwrap();
+    live.page == 12
+        && live.card_window.as_ref().is_some_and(|card| card.window == window)
+        && live.buttons.iter().any(|button| {
+            matches!(button.id.as_str(), "BTN_ARROW_LEFT" | "BTN_ARROW_RIGHT")
+                && button.contains(Point::new(x, y))
+        })
+
+}
+
+pub(super) fn cursor(show_icon: bool) -> Option<Point> {
     if modal::active(){return modal::cursor();}
     if !super::capture_menu() {
         return None;
     }
     let live = LIVE.lock().unwrap();
     if live.cursor {
-        live.buttons.get(live.focus).map(Button::center)
+        live.buttons.get(live.focus).map(|b| b.cursor_point(live.page, show_icon))
     } else {
         None
     }
@@ -825,19 +1074,29 @@ pub(super) fn action_rects()->Vec<([f32;4],bool)>{
     // Card panels draw their confirm tick in the shared right footer; the
     // root map exposes paging arrows but no BTN_OK. Never anchor confirm to
     // a hovered page arrow, or make E turn a page instead of accepting a card.
-    if live.card_window.is_some(){out.push(([391.,271.,60.,49.],false));}
+    if live.card_window.is_some(){out.push((widget_rect(live.canvas, "BTN_OK", CONFIRM_FOOTER),false));}
     else if let Some(button)=confirm {out.push((button.rect,false));}
     if let Some(button)=live.buttons.iter().find(|b|matches!(b.id.as_str(),"BTN_BACK"|"BTN_NO")){out.push((button.rect,true));}
     out
 }
 
 pub(super) fn navigation_rect()->Option<[f32;4]>{
-    if modal::active(){return modal::focus_rect();}
+    if modal::active(){return modal::navigation_rect();}
     if !super::capture_menu(){return None;}
     let live=LIVE.lock().unwrap();
     if live.buttons.len()<2{return None;}
-    live.buttons.get(live.focus).filter(|b|b.selector()).or_else(||live.buttons.iter().find(|b|b.selector()))
-        .or_else(||live.buttons.get(live.focus)).map(|b|b.rect)
+    let focused = live.buttons.get(live.focus);
+    if live.card_window.is_some() {
+        return focused
+            .filter(|button| button.card_index().is_some())
+            .or_else(|| live.buttons.iter().find(|button| button.card_index().is_some()))
+            .map(|button| button.rect);
+    }
+    focused
+        .filter(|button| button.selector())
+        .or_else(|| live.buttons.iter().find(|button| button.selector()))
+        .or(focused)
+        .map(|button| button.rect)
 }
 
 pub(super) fn badges() -> Vec<(Point, bool)> {
@@ -1052,16 +1311,60 @@ fn confirm_ipad_card(env: &mut Environment, work: &MenuWork) {
     {
         return;
     }
-    let end = OK + 4 * NAME.len() as u32;
+    dispatch_card_footer(env, work, HANDLER, OK);
+}
+
+fn chapter_id(env: &Environment, string: u32) -> Option<&[u8]> {
+    let start = word(env, string)?;
+    let size = word(env, string + 4)?.checked_sub(start)?;
+    if !(4..=256).contains(&size) || size % 4 != 0 {
+        return None;
+    }
+    env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(start), size)
+}
+
+fn confirm_current_chapter(env: &mut Environment, work: &MenuWork, button: &Button) {
+    if work.page != 12 || !menu_ready(env, work.owner, work.page, false) {
+        return;
+    }
+    // The current chapter callback first copies the selected wide-string ID to
+    // LayerMainMenu+190. BTN_OK is the separate native footer event for this page.
+    // Only send it if the selected ID matches the card just accepted by the game.
+    let selected = chapter_id(env, work.owner + 0x190);
+    if !chapter_id(env, button.widget + 0xb8).is_some_and(|card| Some(card) == selected) {
+        return;
+    }
+    const HANDLER: u32 = 0x001b_f25c;
+    const PREFIX: [u32; 6] = [0xe92d_40f0, 0xe28d_700c, 0xe92d_0d00, 0xe24d_d088, 0xe24d_db03, 0xe3cd_d007];
+    const PAGE12_OK: [u32; 15] = [
+        0xe30c_6150, 0xe3a0_2018, 0xe340_6072, 0xe1a0_0004, 0xe08f_6006,
+        0xe1a0_1006, 0xeb1b_e289, 0xe350_0000, 0x1a00_0116, 0xe59d_401c,
+        0xe3a0_5000, 0xe594_6190, 0xe594_4194, 0xe154_0006, 0x0a00_14ec,
+    ];
+    const OK: u32 = 0x008f_0854;
+    const NAME: [u32; 6] = [b'B' as u32, b'T' as u32, b'N' as u32, b'_' as u32, b'O' as u32, b'K' as u32];
+    if env.bins[0].exported_symbols.get("__ZN13LayerMainMenu15OnStringIdEventERK13StringIdEvent") != Some(&HANDLER)
+        || !PREFIX.into_iter().enumerate().all(|(index, value)| word(env, HANDLER + index as u32 * 4) == Some(value))
+        || !PAGE12_OK.into_iter().enumerate().all(|(index, value)| word(env, 0x001c_46ec + index as u32 * 4) == Some(value))
+        || !NAME.into_iter().enumerate().all(|(index, value)| word(env, OK + index as u32 * 4) == Some(value))
+    {
+        return;
+    }
+    dispatch_card_footer(env, work, HANDLER, OK);
+}
+
+fn dispatch_card_footer(env: &mut Environment, work: &MenuWork, handler: u32, ok: u32) {
+    let end = ok + 24;
     let view = env.mem.alloc(24);
-    for (index, value) in [0, 0, OK, end, end, 0].into_iter().enumerate() {
+    for (index, value) in [0, 0, ok, end, end, 0].into_iter().enumerate() {
         env.mem.write(crate::mem::MutPtr::<u32>::from_bits(view.to_bits() + index as u32 * 4), value);
     }
-    let _: u32 = GuestFunction::from_addr_and_thumb_flag(HANDLER, false)
+    let _: u32 = GuestFunction::from_addr_and_thumb_flag(handler, false)
         .call_from_host(env, (work.owner, view.to_bits()));
     env.mem.free(view);
     if let Some(page) = word(env, work.owner + 0x50) {
-        echo!("[DSfrontendInput] native card footer BTN_OK page={}->{}", work.page, page);
+        echo!("[DSfrontendInput] native card footer BTN_OK page={}->{} frame={}", work.page, page,
+            crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed));
     }
 }
 
@@ -1115,6 +1418,12 @@ fn activate(env: &mut Environment, work: &MenuWork) {
                 button.id,
                 button.card_index().unwrap_or(usize::MAX)
             );
+            if crate::ds_frontend_profile::is_current(env) {
+                if *kind == CardKind::Chapter {
+                    confirm_current_chapter(env, work, button);
+                }
+                return;
+            }
             if !crate::ds_frontend_profile::is_ipad1311(env) {
                 return;
             }
@@ -1139,6 +1448,37 @@ fn activate(env: &mut Environment, work: &MenuWork) {
             }
         }
     }
+}
+
+fn turn_chapter_page(env: &mut Environment, card: &CardWindow, action: Action) -> bool {
+    // These are the same methods that ChapterSelectWindow::OnEvent calls
+    // for the original arrows, including the mirrored arrow without a widget.
+    let (address, load, check) = match action {
+        Action::Left => (0x001d_cd44, 0xe590_20a8, 0xba00_002e),
+        Action::Right => (0x001d_ce2c, 0xe1c0_2ad8, 0xe152_0001),
+        _ => return false,
+    };
+    if card.vtable != 0x00a8_49c8
+        || word(env, card.window) != Some(card.vtable)
+        || word(env, card.window + 0xa8) != Some(card.page)
+        || word(env, address) != Some(0xe92d_40f0)
+        || word(env, address + 0x14) != Some(load)
+        || word(env, address + 0x1c) != Some(check)
+    {
+        return false;
+    }
+    let _: () = GuestFunction::from_addr_and_thumb_flag(address, false)
+        .call_from_host(env, (card.window,));
+    if let Some(next) = word(env, card.window + 0xa8).filter(|page| *page != card.page) {
+        echo!("[DSfrontendInput] chapter page={}->{} direction={action:?}", card.page + 1,
+            next + 1);
+        return true;
+    }
+    false
+}
+
+pub(super) fn tick_offline_store(env: &mut Environment) {
+    modal::tick_offline_store(env);
 }
 
 pub(super) fn tick(env: &mut Environment) {
@@ -1169,10 +1509,11 @@ pub(super) fn tick(env: &mut Environment) {
         return;
     }
 
+    let rect_cost = crate::ds_perf::Timer::new(crate::ds_perf::Stage::MenuRects);
     // Resolve geometry on the normal host-call boundary, never inside a breakpoint.
     let rect_buffer = env.mem.alloc(16);
     let mut geometry = Vec::new();
-    for button in &snapshot {
+    for button in snapshot.iter().filter(|button| button.uses_active_rect()) {
         if word(env, button.widget) != Some(button.vtable) {
             continue;
         }
@@ -1190,17 +1531,18 @@ pub(super) fn tick(env: &mut Environment) {
         geometry.push((button.widget, rect));
     }
     env.mem.free(rect_buffer);
+    drop(rect_cost);
     {
         let mut live = LIVE.lock().unwrap();
         if live.owner == owner {
-            if let Some(card)=&live.card_window {restore_card_geometry(card,&mut geometry);}
             let unfocused = live.focus == usize::MAX;
             let selected = live.buttons.get(live.focus).map(|button| button.id.clone());
+            let canvas = live.canvas;
             for button in &mut live.buttons {
                 if let Some((_, rect)) =
                     geometry.iter().find(|(widget, _)| *widget == button.widget)
                 {
-                    button.rect = *rect;
+                    button.rect = widget_rect(canvas, &button.id, *rect);
                 }
             }
             // BTN_OK is a separate checkmark widget on the frontend pages and
@@ -1211,18 +1553,18 @@ pub(super) fn tick(env: &mut Environment) {
                     && (button.rect.iter().any(|value| !value.is_finite())
                         || button.rect[2] <= 0.
                         || button.rect[3] <= 0.
-                        || button.rect[0] >= 480.
-                        || button.rect[1] >= 320.)
+                        || button.rect[0] >= WIDTH
+                        || button.rect[1] >= HEIGHT)
                 {
-                    button.rect = [391.0, 271.0, 60.0, 49.0];
+                    button.rect = widget_rect(canvas, "BTN_OK", CONFIRM_FOOTER);
                 }
             }
             live.buttons.retain(|button| {
                 button.rect.iter().all(|value| value.is_finite())
                     && button.rect[2] > 0.
                     && button.rect[3] > 0.
-                    && button.rect[0] < 480.
-                    && button.rect[1] < 320.
+                    && button.rect[0] < WIDTH
+                    && button.rect[1] < HEIGHT
                     && button.rect[0] + button.rect[2] > 0.
                     && button.rect[1] + button.rect[3] > 0.
             });
@@ -1247,28 +1589,49 @@ pub(super) fn tick(env: &mut Environment) {
         }
     }
 
+    let (live_page, card_window) = {
+        let live = LIVE.lock().unwrap();
+        (live.page, live.card_window.clone())
+    };
+    if let Some(card) = card_window {
+        apply_card_reference(env, live_page, card.page, card.window, card.vtable);
+    }
     let pending = { LIVE.lock().unwrap().pending.clone() };
     let mut pending_resolved = false;
     if let Some(mut pending) = pending {
         let current_page = word(env, pending.window + 0xa8).unwrap_or(u32::MAX);
+        let mut live = LIVE.lock().unwrap();
+        let rendered_card = live.card_window.as_ref().is_some_and(|card|
+            card.window == pending.window && rendered_chapter(env, card));
+        if rendered_card && current_page == pending.target_page {
+            // OnEvent moves the drawn offset toward the next page's target.
+            // During that slide a neighboring preview can occupy the slot.
+            let offset = word(env, pending.window + 0x8c);
+            let target = word(env, pending.window + 0xa0);
+            if offset.is_none() || offset != target || focus_card(&live, pending.target_focus).is_none() {
+                live.requests.clear();
+                live.pending = (pending.stale_ticks < CHAPTER_SCROLL_STALE_TICKS).then(|| {
+                    pending.stale_ticks += 1;
+                    pending
+                });
+                return;
+            }
+        }
         match advance_pending(&mut pending, current_page) {
             PendingStep::Wait => {
-                let mut live = LIVE.lock().unwrap();
                 live.pending = Some(pending);
                 live.requests.clear();
                 return;
             }
             PendingStep::Abandon => {
-                let mut live = LIVE.lock().unwrap();
                 live.pending = None;
                 live.requests.clear();
                 return;
             }
             PendingStep::Ready(target) => {
-                let mut live = LIVE.lock().unwrap();
                 live.pending = None;
                 live.requests.clear();
-                if set_card_focus(&mut live, target) {
+                if set_card_focus(&mut live, target) || rendered_card {
                     live.selection_dirty = true;
                 }
                 pending_resolved = true;
@@ -1276,9 +1639,10 @@ pub(super) fn tick(env: &mut Environment) {
         }
     }
 
-    let (selection, activation) = {
+    let (selection, activation, page_turn, chapter_focus) = {
         let mut live = LIVE.lock().unwrap();
         let mut activation = None;
+        let mut page_turn = None;
         if !pending_resolved {
             let requests = std::mem::take(&mut live.requests);
             let mut chosen = None;
@@ -1338,7 +1702,7 @@ pub(super) fn tick(env: &mut Environment) {
                                 let native_page = word(env, card.window + 0xa8).unwrap_or(u32::MAX);
                                 if live.pending.is_none()
                                     && native_page == card.page
-                                    && card_on_page(card_focus, card.page)
+                                    && card_on_page(card_focus, card.page, card.columns)
                                 {
                                     if let Some(button) = card_button(&card, card_focus).cloned() {
                                         activation = Some(MenuWork {
@@ -1363,7 +1727,12 @@ pub(super) fn tick(env: &mut Environment) {
                         }
                     }
                     Action::Left | Action::Right => {
-                        let card_focus = live.buttons.get(live.focus).and_then(Button::card_index);
+                        let card_focus = live.buttons.get(live.focus).and_then(Button::card_index)
+                            .or_else(|| {
+                                let card = live.card_window.as_ref().filter(|card| rendered_chapter(env, card))?;
+                                let visible: Vec<_> = live.buttons.iter().filter_map(Button::card_index).collect();
+                                default_card_focus(native_card_focus(env, card), None, card.page, card.columns, &visible)
+                            });
                         if let Some(card_focus) = card_focus {
                             if let Some(card) = live.card_window.clone() {
                                 let native_page = word(env, card.window + 0xa8).unwrap_or(u32::MAX);
@@ -1374,11 +1743,15 @@ pub(super) fn tick(env: &mut Environment) {
                                         card_focus,
                                         card.page,
                                         card.page_count,
+                                        card.columns,
                                         &indices,
                                     ) {
                                         CardStep::Stay => {}
                                         CardStep::Move(target) => {
-                                            if set_card_focus(&mut live, target) {
+                                            if focus_card(&live, target).is_some()
+                                                && (set_card_focus(&mut live, target)
+                                                    || rendered_chapter(env, &card))
+                                            {
                                                 live.selection_dirty = true;
                                             }
                                             live.cursor = true;
@@ -1387,7 +1760,10 @@ pub(super) fn tick(env: &mut Environment) {
                                             action,
                                             target_focus,
                                         } => {
-                                            if let Some(id) = arrow_id(action) {
+                                            if rendered_chapter(env, &card) {
+                                                live.cursor = true;
+                                                page_turn = Some((card, action, target_focus));
+                                            } else if let Some(id) = arrow_id(action) {
                                                 if let Some(button) = live
                                                     .buttons
                                                     .iter()
@@ -1397,7 +1773,7 @@ pub(super) fn tick(env: &mut Environment) {
                                                     live.pending = Some(PagePending {
                                                         window: card.window,
                                                         target_page: (target_focus
-                                                            / CARD_PAGE_SIZE)
+                                                            / card.columns)
                                                             as u32,
                                                         target_focus,
                                                         settle_ticks: CARD_PAGE_SETTLE_TICKS,
@@ -1452,13 +1828,48 @@ pub(super) fn tick(env: &mut Environment) {
         } else {
             live.requests.clear();
         }
-        (take_selection_work(&mut live), activation)
+        let mut selection = take_selection_work(&mut live);
+        let mut chapter_focus = None;
+        if let (Some(work), Some(card)) = (&mut selection, &live.card_window) {
+            if rendered_chapter(env, card) {
+                // A touch can select a card before the host has synchronized
+                // anything. Clear that native highlight when moving away.
+                if let Some(previous) = native_card_focus(env, card)
+                    .and_then(|index| card_button(card, index))
+                    .map(|button| (button.widget, button.vtable))
+                    .filter(|previous| Some(*previous) != work.selected)
+                {
+                    work.previous = Some(previous);
+                }
+                chapter_focus = live.buttons.get(live.focus).and_then(|button| {
+                    Some((button.card_index()?, button.widget))
+                });
+            }
+        }
+        (selection, activation, page_turn, chapter_focus)
     };
     if let Some(selection) = selection {
         apply_selection(env, &selection);
+        if let Some((index, widget)) = chapter_focus {
+            if std::env::var("TOUCHHLE_DS_FRONTEND_TRACE").as_deref() == Ok("1") {
+                echo!("[DSfrontendInput] chapter focus card={index} native_selected={}",
+                    word(env, widget + 0x60) == Some(4));
+            }
+        }
     }
     if let Some(work) = activation {
         activate(env, &work);
+    }
+    if let Some((card, action, target_focus)) = page_turn {
+        if turn_chapter_page(env, &card, action) {
+            LIVE.lock().unwrap().pending = Some(PagePending {
+                window: card.window,
+                target_page: (target_focus / card.columns) as u32,
+                target_focus,
+                settle_ticks: CARD_PAGE_SETTLE_TICKS,
+                stale_ticks: 0,
+            });
+        }
     }
 }
 
@@ -1467,11 +1878,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn main_menu_pad_indicator_never_changes_activation_or_other_pages() {
+        for (idx, id) in ["BTN_PLAY", "BTN_OPTIONS", "BTN_EXTRAS", "BTN_INFO", "BTN_DS"].iter().enumerate() {
+            let button = Button {
+                id: (*id).into(), widget: 0x1000, vtable: 0x2000,
+                rect: [10.0 + idx as f32 * 108.0, 268.0, 100.0, 35.0],
+            };
+            let x = button.rect[0];
+            let center = Point::new(x + 50.0, 285.5);
+            assert_eq!(button.cursor_point(5, false), center);
+            assert_eq!(button.cursor_point(6, true), center);
+            let visual = button.cursor_point(5, true);
+            if *id == "BTN_DS" {
+                assert_eq!(visual, center);
+            } else {
+                assert!(visual.x > x && visual.x + 20.0 < x + 35.0);
+                assert_eq!(visual.y, center.y);
+            }
+            assert_eq!(button.center(), center);
+        }
+    }
+
+
+    #[test]
     fn difficulty_navigation_schedules_native_selection_without_confirmation() {
         let buttons = ["BTN_EASY", "BTN_NORMAL", "BTN_HARD", "BTN_NIGHTMARE"].iter().enumerate()
             .map(|(i,id)| Button { id: (*id).into(), widget: 0x1000+i as u32*0x100,
                 vtable: 0x2000, rect: [100.,50.+i as f32*50.,100.,40.] }).collect();
-        let mut live = Live { owner:0x3000, owner_type:0x4000, difficulty:true, page:7, frame:0,
+        let mut live = Live { owner:0x3000, owner_type:0x4000, difficulty:true, page:7, frame:0, canvas:None,
             buttons, card_window:None, focus:1, cursor:true, logged:false, geometry_logged:false,
             requests:Vec::new(), pending:None, selection_dirty:false, synced_widget:Some((0x1100,0x2000)) };
         for action in [Action::Down, Action::Down, Action::Up, Action::Up, Action::Up] {
@@ -1549,14 +1983,17 @@ mod tests {
     }
 
     #[test]
-    fn repeated_local_card_rectangles_do_not_replace_global_column_slots() {
-        let cards:Vec<_>=(0..2).map(|i|Button{id:format!("CARD_{i}"),widget:100+i,vtable:1,rect:[90.+i as f32*180.,58.,155.,170.]}).collect();
-        let card=CardWindow{kind:CardKind::Chapter,window:1,page:0,page_count:1,cards};
-        let mut local=[(100,[0.,0.,154.,142.]),(101,[0.,0.,154.,142.])];
-        restore_card_geometry(&card,&mut local);
-        assert_eq!(local[0].1,[90.,58.,155.,170.]);assert_eq!(local[1].1,[270.,58.,155.,170.]);
-        let mut global=[(100,[85.,55.,150.,160.]),(101,[265.,55.,150.,160.])];let original=global;
-        restore_card_geometry(&card,&mut global);assert_eq!(global,original);
+    fn active_rect_refresh_excludes_projected_card_slots_and_synthetic_arrows() {
+        let button = |id: &str, widget| Button {
+            id: id.into(),
+            widget,
+            vtable: 1,
+            rect: [0., 0., 40., 40.],
+        };
+        assert!(!button("CARD_0", 100).uses_active_rect());
+        assert!(!button("CARD_1", 101).uses_active_rect());
+        assert!(!button("BTN_ARROW_LEFT", 0).uses_active_rect());
+        assert!(button("BTN_ARROW_RIGHT", 102).uses_active_rect());
     }
 
     #[test]
@@ -1582,43 +2019,64 @@ mod tests {
     #[test]
     fn card_focus_prefers_native_selection_then_restores_previous_page_focus() {
         let indices = [0, 1, 2, 3, 4];
-        assert_eq!(default_card_focus(Some(2), Some(3), 1, &indices), Some(2));
-        assert_eq!(default_card_focus(Some(0), Some(3), 1, &indices), Some(3));
-        assert_eq!(default_card_focus(None, Some(0), 1, &indices), Some(2));
-        assert_eq!(default_card_focus(None, None, 2, &indices), Some(4));
+        assert_eq!(default_card_focus(Some(2), Some(3), 1, 2, &indices), Some(2));
+        assert_eq!(default_card_focus(Some(0), Some(3), 1, 2, &indices), Some(3));
+        assert_eq!(default_card_focus(None, Some(0), 1, 2, &indices), Some(2));
+        assert_eq!(default_card_focus(None, None, 2, 2, &indices), Some(4));
+    }
+
+    #[test]
+    fn chapter_navigation_uses_real_page_width_and_keeps_the_last_card() {
+        let indices = (0..17).collect::<Vec<_>>();
+        for width in [1, 2, 3, 4, 5, 7] {
+            let pages = indices.len().div_ceil(width) as u32;
+            for focus in 0..indices.len() {
+                let page = (focus / width) as u32;
+                let next = card_navigation(Action::Right, focus, page, pages, width, &indices);
+                if focus == 16 {
+                    assert_eq!(next, CardStep::Stay);
+                } else if (focus + 1) % width == 0 {
+                    assert_eq!(next, CardStep::Turn { action: Action::Right, target_focus: focus + 1 });
+                    assert_eq!(card_navigation(Action::Left, focus + 1, page + 1, pages, width, &indices),
+                               CardStep::Turn { action: Action::Left, target_focus: focus });
+                } else {
+                    assert_eq!(next, CardStep::Move(focus + 1));
+                }
+            }
+        }
     }
 
     #[test]
     fn card_navigation_turns_only_at_page_edges() {
         let indices = [0, 1, 2, 3, 4];
         assert_eq!(
-            card_navigation(Action::Right, 0, 0, 3, &indices),
+            card_navigation(Action::Right, 0, 0, 3, 2, &indices),
             CardStep::Move(1)
         );
         assert_eq!(
-            card_navigation(Action::Right, 1, 0, 3, &indices),
+            card_navigation(Action::Right, 1, 0, 3, 2, &indices),
             CardStep::Turn {
                 action: Action::Right,
                 target_focus: 2
             }
         );
         assert_eq!(
-            card_navigation(Action::Left, 2, 1, 3, &indices),
+            card_navigation(Action::Left, 2, 1, 3, 2, &indices),
             CardStep::Turn {
                 action: Action::Left,
                 target_focus: 1
             }
         );
         assert_eq!(
-            card_navigation(Action::Left, 3, 1, 3, &indices),
+            card_navigation(Action::Left, 3, 1, 3, 2, &indices),
             CardStep::Move(2)
         );
         assert_eq!(
-            card_navigation(Action::Right, 4, 2, 3, &indices),
+            card_navigation(Action::Right, 4, 2, 3, 2, &indices),
             CardStep::Stay
         );
         assert_eq!(
-            card_navigation(Action::Left, 0, 0, 3, &indices),
+            card_navigation(Action::Left, 0, 0, 3, 2, &indices),
             CardStep::Stay
         );
     }
@@ -1627,11 +2085,11 @@ mod tests {
     fn card_navigation_does_not_act_across_a_stale_page() {
         let indices = [0, 1, 2, 3];
         assert_eq!(
-            card_navigation(Action::Right, 1, 1, 2, &indices),
+            card_navigation(Action::Right, 1, 1, 2, 2, &indices),
             CardStep::Stay
         );
         assert_eq!(
-            card_navigation(Action::Confirm, 1, 0, 2, &indices),
+            card_navigation(Action::Confirm, 1, 0, 2, 2, &indices),
             CardStep::Stay
         );
     }

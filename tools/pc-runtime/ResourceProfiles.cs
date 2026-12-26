@@ -35,6 +35,7 @@ namespace DeadSpaceResources
     internal sealed class IpaProfile
     {
         internal string Id = "unknown", Name = "Unrecognized IPA";
+        internal long OriginalBytes;
         internal bool Lighting, HdText, Textures;
         internal string ExecutableSha256, PlistSha256, BundleIdentifier;
         internal readonly List<IpaLanguage> Languages = new List<IpaLanguage>();
@@ -60,7 +61,163 @@ namespace DeadSpaceResources
                 + "\r\n" + (english ? "Automatic internal resolution follows the detected output height and this IPA's original guest surface. Manual 1x-8x remains available; 8x is not an automatic limit and may need substantial VRAM. Output resolution and MSAA / AF remain host settings." : "自动内部分辨率按检测到的输出高度和此 IPA 的原始客体画面匹配。手动 1×-8× 仍可用；8×不是自动上限，可能需要大量显存。输出分辨率、MSAA / AF 仍是宿主设置。")
                 + "\r\n" + (english ? "HD text is installed with the PC program and does not require a marker. External texture packs remain edition-specific. Developer recommendation: 1.3.34. Other IPA owners are welcome to report issues with version / file fingerprints; arrange sample sharing privately." : "高清文字组件随 PC 程序安装，不依赖 marker。外置高清纹理仍按 IPA 版本分别适配。开发者推荐 1.3.34；也欢迎携带其他 IPA 的版本和文件指纹提 issue，样本另行私下联系。")
                 + (!Adapted || Id == "current" ? "" : "\r\n" + (english ? "This edition stores progress in its own folder. The save editor backs up the full set before writing and can restore backups for this edition." : "此版本使用独立存档目录。存档编辑器写入前会备份整组，也可恢复本版本的备份。"))
-                + "\r\nhttps://github.com/SomJsA/DeadSpaceMobile-Community/issues";
+                + "\r\nhttps://github.com/SomJsA/DeadSpaceMobile-Restored/issues";
+        }
+    }
+
+    // A mobile release is only a transport. Never install the wrapper, its code,
+    // or its textures. Keep provenance on this operation, not the content cache.
+    internal sealed class GameSource : IDisposable
+    {
+        internal const string Ios = "ios";
+        internal const string Android = "android";
+        internal readonly string Origin;
+        internal readonly string GamePath;
+        internal readonly long Bytes;
+        private readonly bool temporary;
+
+        private GameSource(string file, string origin, bool temp)
+        {
+            GamePath = file;
+            Origin = origin;
+            temporary = temp;
+            Bytes = new FileInfo(file).Length;
+        }
+        public void Dispose()
+        {
+            if (temporary) File.Delete(GamePath);
+        }
+
+        internal static string Welcome(string origin, bool english)
+        {
+            if (origin == Ios) return english
+                ? "Whoa, I knew someone would try this! You’re a genius!!\r\n\r\nAnyway, enjoy the game! This is the version we recommend most. For HD textures, please use vandal.marker."
+                : "哇哦，我就知道会有人这么做！你真是个天才！！\r\n\r\n总之，欢迎享受游戏！本版本是最推荐的程序版本，希望高清纹理请使用vandal.marker。";
+            if (origin == Android) return english
+                ? "Are you sure you didn’t do that on purpose...? Okay, it actually works. Enjoy the game! This is the version we recommend most. For HD textures, please use vandal.marker."
+                : "你真的不是故意这样做的么。。。好吧确实可以这样，欢迎享受游戏！本版本是最推荐的程序版本，希望高清纹理请使用 vandal.marker。";
+            return null;
+        }
+
+        internal static bool IsMarker(string path)
+        {
+            using (var file = File.OpenRead(path))
+            using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
+                return zip.GetEntry("vandal.json") != null && zip.GetEntry("AndroidManifest.xml") == null
+                    && !zip.Entries.Any(IsAppPlist);
+        }
+
+        private static bool IsAppPlist(ZipArchiveEntry entry)
+        {
+            string name = entry.FullName;
+            return name.StartsWith("Payload/", StringComparison.Ordinal)
+                && name.EndsWith(".app/Info.plist", StringComparison.Ordinal)
+                && name.Count(c => c == '/') == 2;
+        }
+        private static InvalidDataException Invalid()
+        {
+            return new InvalidDataException("No unique, verified Dead Space game in this package. / 缺少唯一且校验通过的原版游戏。");
+        }
+        private static string ReadSmall(ZipArchiveEntry entry)
+        {
+            if (entry == null || entry.Length < 1 || entry.Length > 65536) throw Invalid();
+            using (var stream = entry.Open())
+            using (var reader = new StreamReader(stream, new UTF8Encoding(false, true)))
+            {
+                var chars = new char[65537];
+                int length = reader.ReadBlock(chars, 0, chars.Length);
+                if (length >= chars.Length) throw Invalid();
+                return new string(chars, 0, length).Trim();
+            }
+        }
+
+        private static string ExpectedHash(ZipArchive zip, ZipArchiveEntry payload, bool apk)
+        {
+            string folder = payload.FullName.Substring(0, payload.FullName.LastIndexOf('/') + 1);
+            if (apk) return ReadSmall(zip.GetEntry(folder + "bundle.id"));
+            string json = ReadSmall(zip.GetEntry(folder + "manifest.json"));
+            var m = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 16 }
+                .Deserialize<Dictionary<string, object>>(json);
+            object row;
+            if (m == null || !m.TryGetValue("ipa", out row)) throw Invalid();
+            var ipa = row as Dictionary<string, object>;
+            object size, hash;
+            if (ipa == null || !ipa.TryGetValue("size", out size) || Convert.ToInt64(size) != payload.Length
+                || !ipa.TryGetValue("sha256", out hash)) throw Invalid();
+            return hash as string;
+        }
+
+        internal static GameSource Open(string source)
+        {
+            source = Path.GetFullPath(source);
+            using (var file = File.OpenRead(source))
+            using (var zip = new ZipArchive(file, ZipArchiveMode.Read))
+            {
+                var apps = zip.Entries.Where(IsAppPlist).ToArray();
+                bool apk = zip.GetEntry("AndroidManifest.xml") != null;
+                if (zip.GetEntry("vandal.json") != null)
+                {
+                    if (apps.Length != 0 || apk) throw Invalid();
+                    return new GameSource(source, "marker", false);
+                }
+                if (apps.Length != (apk ? 0 : 1)) throw Invalid();
+                string prefix = apk ? "assets/" : apps[0].FullName.Substring(0, apps[0].FullName.Length - "Info.plist".Length);
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string expected = prefix + (apk ? "touchHLE_bundled/" : "BundledGame/") + "DeadSpace.ipa";
+                var payload = zip.GetEntry(expected);
+                foreach (var entry in zip.Entries)
+                {
+                    string key = entry.FullName;
+                    if (!names.Add(key)) throw Invalid();
+                    if (!key.EndsWith(".ipa", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!key.StartsWith(prefix, StringComparison.Ordinal) || key.Contains("\\") ||
+                        key.Contains("//") || key.Contains("/../") || key.Contains("/./")) throw Invalid();
+                    if (payload != null && payload != entry) throw Invalid();
+                    payload = entry;
+                }
+                if (!apk && zip.GetEntry(prefix + "Dead Space") != null)
+                {
+                    if (payload != null) throw Invalid();
+                    return new GameSource(source, "ipa", false);
+                }
+                // The current directories are BundledGame/ and touchHLE_bundled/.
+                // Moved/renamed data is also valid only with its sibling receipt.
+                if (payload == null) throw Invalid();
+                const string stock = "1381cbd7de15bcaf8085edf8f191cc54261c00376087d4893ac62fb9b9f2da1c";
+                if (payload.Length != 532322054 || !String.Equals(ExpectedHash(zip, payload, apk), stock, StringComparison.OrdinalIgnoreCase))
+                    throw Invalid();
+                string path = Path.Combine(Path.GetTempPath(), "ds-game-" + Guid.NewGuid().ToString("N") + ".ipa");
+                bool created = false;
+                try
+                {
+                    using (var input = payload.Open())
+                    using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        created = true;
+                        var buffer = new byte[262144];
+                        int n;
+                        while ((n = input.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            if (output.Length + n > payload.Length) throw Invalid();
+                            output.Write(buffer, 0, n);
+                        }
+                        output.Position = 0;
+                        if (output.Length != payload.Length || IpaProfiles.Digest(output) != stock) throw Invalid();
+                    }
+                    var result = new GameSource(path, apk ? Android : Ios, true);
+                    created = false;
+                    return result;
+                }
+                finally { if (created) File.Delete(path); }
+            }
+        }
+
+        internal IpaProfile Profile()
+        {
+            var p = IpaProfiles.InspectOriginal(GamePath, Origin == "marker");
+            if (temporary && p.Id != "current") throw Invalid();
+            p.OriginalBytes = Bytes;
+            return p;
         }
     }
 
@@ -93,10 +250,15 @@ namespace DeadSpaceResources
         }
         internal static IpaProfile Inspect(string source)
         {
+            using (var input = GameSource.Open(source)) return input.Profile();
+        }
+
+        internal static IpaProfile InspectOriginal(string source, bool marker)
+        {
             using (var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var zip = new ZipArchive(file, ZipArchiveMode.Read, false))
             {
-                if (!Path.GetExtension(source).Equals(".ipa", StringComparison.OrdinalIgnoreCase))
+                if (marker)
                 {
                     var manifest = zip.GetEntry("vandal.json");
                     if (manifest == null || manifest.Length > 16 * 1024 * 1024) throw new InvalidDataException("Invalid marker manifest.");
@@ -110,7 +272,7 @@ namespace DeadSpaceResources
                     string temporary = Path.Combine(Path.GetTempPath(), "ds-inspect-" + Guid.NewGuid().ToString("N") + ".ipa");
                     try {
                         using (var input = entry.Open()) using (var output = new FileStream(temporary, FileMode.CreateNew)) input.CopyTo(output);
-                        return Inspect(temporary);
+                        return InspectOriginal(temporary, false);
                     } finally { if (File.Exists(temporary)) File.Delete(temporary); }
                 }
                 var plists = zip.Entries.Where(e => e.FullName.StartsWith("Payload/", StringComparison.Ordinal) && e.FullName.EndsWith(".app/Info.plist", StringComparison.Ordinal) && e.FullName.Count(c => c == '/') == 2).ToArray();
@@ -118,9 +280,15 @@ namespace DeadSpaceResources
                 string prefix = plists[0].FullName.Substring(0, plists[0].FullName.Length - "Info.plist".Length);
                 var exe = zip.GetEntry(prefix + "Dead Space");
                 var profile = new IpaProfile { PlistSha256 = Digest(plists[0], 1024 * 1024) };
-                if (exe == null) return profile;
+                if (exe == null) throw new InvalidDataException("Missing Dead Space executable.");
                 profile.ExecutableSha256 = Digest(exe, 128 * 1024 * 1024);
                 var known = Known.SingleOrDefault(k => k[2] == profile.ExecutableSha256 && k[3] == profile.PlistSha256);
+                if (known != null && known[0] == "current")
+                {
+                    using (var arm = new BinaryReader(exe.Open()))
+                        if (arm.ReadUInt32() != 0xfeedface || arm.ReadUInt32() != 12)
+                            throw new InvalidDataException("Expected the original ARM32 game.");
+                }
                 bool hasPublished = zip.Entries.Any(e => e.Length > 0 && e.FullName.StartsWith(prefix + "published/", StringComparison.Ordinal));
                 if (!hasPublished) return profile;
                 if (known == null)
@@ -171,19 +339,24 @@ namespace DeadSpaceResources
         }
         internal static IpaLanguage FindLanguage(IpaProfile profile, string id)
         {
-            if (String.Equals(id, "native", StringComparison.OrdinalIgnoreCase)) return null;
-            if (profile != null && !String.IsNullOrEmpty(id))
-            {
-                IpaLanguage match = profile.Languages.FirstOrDefault(language => String.Equals(language.Id, id, StringComparison.OrdinalIgnoreCase));
-                if (match != null) return match;
-            }
-            return profile == null ? null : profile.Languages.FirstOrDefault(language => language.Id == "zh-tieba");
+            return ResolveLanguage(profile, id, System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName);
+        }
+        internal static IpaLanguage ResolveLanguage(IpaProfile profile, string id, string automaticCode)
+        {
+            if (profile == null || String.Equals(id, "native", StringComparison.OrdinalIgnoreCase)) return null;
+            IpaLanguage selected = profile.Languages.FirstOrDefault(language => String.Equals(language.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (selected != null) return selected;
+            // Use only banks actually present in this IPA, including older layouts.
+            string primary = (automaticCode ?? "").Trim().Split('-', '_')[0];
+            return profile.Languages.FirstOrDefault(language => language.Id.StartsWith(primary + "-", StringComparison.OrdinalIgnoreCase))
+                ?? profile.Languages.FirstOrDefault(language => language.Id == "en-original")
+                ?? profile.Languages.FirstOrDefault();
         }
         internal static string NormalizeLanguage(IpaProfile profile, string id, bool enabled)
         {
-            if (!enabled || profile == null || !profile.HdText) return "native";
-            IpaLanguage match = FindLanguage(profile, id);
-            return match == null ? "native" : match.Id;
+            if (!enabled || profile == null || !profile.HdText || profile.Languages.Count == 0) return "native";
+            IpaLanguage selected = profile.Languages.FirstOrDefault(language => String.Equals(language.Id, id, StringComparison.OrdinalIgnoreCase));
+            return selected == null ? "auto" : selected.Id;
         }
         internal static IpaLanguage EffectiveLanguage(IpaProfile profile, string id)
         {
@@ -236,7 +409,7 @@ namespace DeadSpaceResources
         {
             Configure(ini, installed, hdChinese ? "zh-tieba" : "native", reset);
         }
-        internal static void Configure(string ini, string installed, string languageId, bool reset)
+        internal static void Configure(string ini, string installed, string languageId, bool reset, bool overlayEnabled = true)
         {
             var p = IpaProfiles.Inspect(Path.Combine(installed, "payload", "DeadSpace.ipa"));
             string selectedLanguage = IpaProfiles.NormalizeLanguage(p, languageId, languageId != "native");
@@ -244,7 +417,7 @@ namespace DeadSpaceResources
             bool nativeHud = p.Adapted;
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
                 { "ipa", Path.Combine(installed, "payload", "DeadSpace.ipa") }, { "resource_profile", p.Id },
-                { "overlay_enabled", p.HdText && language != null ? "1" : "0" },
+                { "overlay_enabled", overlayEnabled && p.HdText && language != null ? "1" : "0" },
                 { "hd_text_language", selectedLanguage }
             };
             if (!p.Lighting) values["advanced_lighting"] = "0";
@@ -257,10 +430,6 @@ namespace DeadSpaceResources
                 values["native_inputs"] = p.Adapted ? "1" : "0";
                 values["native_hud"] = nativeHud ? "1" : "0";
                 values["hd_textures"] = "0";
-                selectedLanguage = IpaProfiles.NormalizeLanguage(p, languageId, languageId != "native");
-                values["hd_text_language"] = selectedLanguage;
-                language = IpaProfiles.FindLanguage(p, selectedLanguage);
-                values["overlay_enabled"] = p.HdText && language != null ? "1" : "0";
                 foreach (string tier in new[] { "2", "4", "6" }) values["texture_root_" + tier] = Path.Combine(installed, "payload", "texture-packs", tier);
                 string available = new[] { "4", "2", "6" }.FirstOrDefault(t => File.Exists(Path.Combine(installed, "payload", "texture-packs", t, "PACK.json")));
                 values["texture_scale"] = available ?? "4";

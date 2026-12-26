@@ -1,8 +1,7 @@
-# DeadSpace R15 PC installer
+# DeadSpaceMobile-Restored Windows installer
 
 The installer is a single self-contained Windows executable. It embeds the
-lean program package and keeps `vandal.marker` as the second and only delivery
-file.
+program files. Game data is supplied separately.
 
 The default program root is:
 
@@ -17,7 +16,20 @@ configuration and the original three save slots. Program updates overwrite
 program files but do not remove GameData, Documents configuration, saves or
 unknown files in the selected program directory.
 
-The first installation requires a `vandal.marker` or IPA. A marker beside the
+For a first install, select an original game IPA, vandal.marker, or a data-bearing
+iOS IPA or Android DATA/HD APK from this project. The installer and launcher
+look for one embedded original 1.3.34 IPA and check its accompanying receipt,
+SHA-256, Info.plist and ARM32 executable. A renamed or re-signed outer package
+can be read without executing it. Only the verified inner game is installed.
+External HD textures still require a matching marker. An empty host, missing
+receipt or ambiguous nested payload is rejected.
+
+The silent installer accepts these packages via --resource. The launcher's
+--install-resource command accepts --ipa or --apk for mobile releases and
+--marker for a marker. Its result JSON records the source of that operation,
+even if the game data is already cached.
+
+A marker beside the
 installer is detected and filled into the source field, but is not installed
 until the user confirms. The source marker is opened read-only. After install,
 the launcher reads the installed GameData and no longer needs the marker until

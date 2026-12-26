@@ -109,6 +109,83 @@ fn linked(metadata: &Metadata) -> bool {
     }
 }
 
+// Open the entry once, without following reparse points. Validate the actual
+// handle before reading from it. A miss still goes to the original decoder.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn read_level(path: &std::path::Path, size: u64) -> io::Result<Vec<u32>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if linked(&meta) || !meta.is_file() || meta.len() != size || size % 4 != 0 || size > BUDGET {
+        return Err(io::Error::other("invalid cached texture"));
+    }
+    let mut pixels = vec![0u32; size as usize / 4];
+    // Win64 is little endian, matching the on-disk words. Read straight
+    // into the allocation that will be retained for the texture upload.
+    // SAFETY: u32 has no padding and all bit patterns are valid. The
+    // initialized allocation stays exclusively borrowed until read_exact ends.
+    let bytes = unsafe {
+        std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), size as usize)
+    };
+    file.read_exact(bytes)?;
+    Ok(pixels)
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn loading_chain_tests_read_level_checks_actual_size() {
+    let path = std::env::temp_dir().join(format!("ds-pv-level-{}", std::process::id()));
+    let mut f = OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
+    f.write_all(&[4, 3, 2, 1, 255, 255, 255, 255]).unwrap();
+    drop(f);
+    let exact = read_level(&path, 8);
+    let mismatch = read_level(&path, 4);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(exact.unwrap(), [0x0102_0304, u32::MAX]);
+    assert!(mismatch.is_err());
+}
+
+fn write_pixels(file: &mut impl Write, pixels: &[u32]) -> io::Result<()> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if crate::ds_pc_chapter_load::active() {
+        return write_native_words(file, pixels);
+    }
+    let mut buffer = Vec::with_capacity(std::mem::size_of_val(pixels));
+    for pixel in pixels {
+        buffer.extend_from_slice(&pixel.to_le_bytes());
+    }
+    file.write_all(&buffer)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn write_native_words(file: &mut impl Write, pixels: &[u32]) -> io::Result<()> {
+    // SAFETY: a shared byte view of initialized, padding-free u32 pixels
+    // is valid for the duration of this synchronous little-endian write.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), std::mem::size_of_val(pixels))
+    };
+    file.write_all(bytes)
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn loading_chain_tests_disk_round_trip_retains_all_components() {
+    let path = std::env::temp_dir().join(format!("ds-pv-rgba-{}", std::process::id()));
+    let pixels: Vec<_> = (0..=65536u32).map(|i| i.wrapping_mul(0x1155_98bf)).collect();
+    let mut f = OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
+    write_native_words(&mut f, &pixels).unwrap();
+    drop(f);
+    let bytes = fs::read(&path).unwrap();
+    let result = read_level(&path, bytes.len() as u64);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(bytes, pixels.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<_>>());
+    assert_eq!(result.unwrap(), pixels);
+}
+
 impl DiskCache {
     fn open(root: PathBuf, budget: u64) -> io::Result<Self> {
         fs::create_dir_all(&root)?;
@@ -205,6 +282,12 @@ impl DiskCache {
     fn load(&mut self, name: &str) -> Option<Vec<u32>> {
         let entry = self.entries.get_mut(name)?;
         let path = self.root.join(name);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if crate::ds_pc_chapter_load::active() {
+            let pixels = read_level(&path, entry.bytes).ok()?;
+            entry.last_used = SystemTime::now();
+            return Some(pixels);
+        }
         let metadata = fs::symlink_metadata(&path).ok()?;
         if linked(&metadata) || !metadata.is_file() || metadata.len() != entry.bytes {
             return None;
@@ -252,11 +335,7 @@ impl DiskCache {
         self.trim(bytes, 1)?;
         let tmp = path.with_extension("tmp");
         let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        let mut buffer = Vec::with_capacity(bytes as usize);
-        for pixel in pixels {
-            buffer.extend_from_slice(&pixel.to_le_bytes());
-        }
-        let written = file.write_all(&buffer);
+        let written = write_pixels(&mut file, pixels);
         drop(file);
         let result = written.and_then(|_| fs::rename(&tmp, &path));
         if result.is_err() {
@@ -283,6 +362,10 @@ pub(super) fn load(
     width: u32,
     height: u32,
 ) -> Option<Vec<u32>> {
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _pvcacheread = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::PvCacheRead, width,
+    );
     cache()?
         .lock()
         .ok()?
@@ -297,6 +380,10 @@ pub(super) fn store(
     height: u32,
     pixels: &[u32],
 ) {
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _pvcachewrite = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::PvCacheWrite, width,
+    );
     if let Some(mut cache) = cache().and_then(|cache| cache.lock().ok()) {
         let _ = cache.store(filename(key, is_2bit, opaque, width, height), pixels);
     }

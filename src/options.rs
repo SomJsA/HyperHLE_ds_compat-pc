@@ -323,7 +323,8 @@ impl Options {
                 let limit: f64 = value
                     .parse()
                     .ok()
-                    .and_then(|v| if v <= 0.0 { None } else { Some(v) })
+                    .filter(|v: &f64| v.is_finite() && *v > 0.0
+                        && (1.0 / *v) < u64::MAX as f64 && *v <= 1.0e9)
                     .ok_or_else(|| "Invalid value for --fps-limit=".to_string())?;
                 self.fps_limit = Some(limit);
             }

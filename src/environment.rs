@@ -10,6 +10,7 @@
 
 pub mod app_picker;
 mod ds_carrie_patch;
+pub(crate) mod ds_stall;
 mod mutex;
 mod nullable_box;
 
@@ -491,7 +492,7 @@ impl Environment {
                 None
             };
             let window_title = if bundle.bundle_identifier() == "com.ea.deadspace.bv" {
-                "DeadSpace IOS移植".to_string()
+                "DeadSpaceMobile-Restored".to_string()
             } else {
                 format!(
                     "{} (touchHLE {}{}{})",
@@ -891,6 +892,21 @@ impl Environment {
 
         env.set_up_initial_env_vars();
         dyld::Dyld::do_late_linking(&mut env);
+
+        window::ds_set_independent_combat_enabled(
+            cfg!(target_os = "windows")
+                && window::ds_native_inputs()
+                && env.bundle.bundle_identifier() == "com.ea.deadspace.bv"
+                && env.bundle.bundle_version() == "1.3.34"
+                && env.bins.first().is_some_and(|bin| {
+                    bin.exported_symbols.get("__ZN10GameObject6GetHudEv") == Some(&0x0003_0474)
+                        && bin
+                            .exported_symbols
+                            .get("__ZN18GameObjectPlayable7OnEventERKN2im5EventE")
+                            == Some(&0x0005_3dc8)
+                })
+                && env.window.is_some(),
+        );
 
         env.cpu.set_cpsr(cpu::Cpu::CPSR_USER_MODE);
 
@@ -1590,12 +1606,16 @@ impl Environment {
 
     pub fn run(mut self) {
         let trace_exit=crate::ds_exit_trace::configured();
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        crate::ds_pc_chapter_load::arm(&self);
         crate::ds_font_roles::prime(&mut self);
         crate::ds_frontend_trace::prime(&mut self);
         crate::ds_game_clock::prime(&mut self);
         crate::ds_shader_opening_fog::prime(&mut self);
         crate::ds_shader_projection::prime(&mut self);
         crate::ds_arbitrary_aspect::prime(&mut self);
+        crate::fs::ds_chapter_layout::prime(&mut self);
+        crate::ds_native_dialogue::prime(&mut self);
         crate::ds_guest_skin_probe::prime(&mut self);
         crate::frameworks::opengles::ds_test_assist::prime(&mut self);
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1874,6 +1894,8 @@ impl Environment {
                 || crate::ds_shader_projection::handle_breakpoint(self)
                 || crate::ds_arbitrary_aspect::handle_breakpoint(self)
                 || crate::ds_frontend_trace::handle_breakpoint(self)
+                || crate::ds_native_dialogue::handle_breakpoint(self)
+                || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self)
                 || crate::ds_objective_overlay::handle_breakpoint(self)
                 || crate::ds_guest_skin_probe::handle_breakpoint(self)
@@ -2401,9 +2423,30 @@ impl Environment {
             crate::ds_pc_animation_position_cache::poll(self);
             #[cfg(all(windows, target_arch = "x86_64"))]
             crate::ds_pc_keyframe_cache::poll(self);
+                #[cfg(all(windows, feature = "r8-frame-costs"))]
+                let _cost = crate::ds_swap_trace::costs::start(
+                    crate::ds_swap_trace::costs::Kind::Jit, self.cpu.regs()[cpu::Cpu::PC],
+                );
                 let state = self
                     .cpu
                     .run_or_step(&mut self.mem, self.remaining_ticks.as_mut());
+                #[cfg(all(windows, feature = "r8-frame-costs"))]
+                if let Some(mut sample) = _cost {
+                    sample.stop_timer();
+                    let regs = self.cpu.regs();
+                    let pc = regs[cpu::Cpu::PC];
+                    let (code, site, symbol) = match &state {
+                        cpu::CpuState::Svc(svc) => (*svc as i32, pc.wrapping_sub(4),
+                            self.dyld.linked_svc_symbol(*svc).unwrap_or(match *svc {
+                                dyld::Dyld::SVC_RETURN_TO_HOST => "return-to-host",
+                                dyld::Dyld::SVC_THREAD_EXIT => "thread-exit",
+                                _ => "unresolved",
+                            })),
+                        cpu::CpuState::Normal => (-1, pc, "ticks"),
+                        cpu::CpuState::Error(_) => (-2, pc, "error"),
+                    };
+                    sample.exit(self.current_thread, code, site, regs[cpu::Cpu::LR], symbol);
+                }
                 match self.handle_cpu_state(state) {
                     ThreadNextAction::Continue => {}
                     ThreadNextAction::ReturnToHost => return,
@@ -2423,6 +2466,25 @@ impl Environment {
     /// to the executor ([Self::run]), waiting until the current `thread_block`
     /// condition is met.
     pub fn yield_thread(&mut self, thread_block: ThreadBlock) {
+        // For the 1.3.34 chapter-load probe, compare time away from guest
+        // thread 3 with the outer frame wall interval. Includes other threads'
+        // work. Detail is 0 for a time slice, positive us for a sleep, and
+        // the high bit plus a reason code for other blocking operations.
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _thread3_wait = if self.current_thread == 3 {
+            let reason = match &thread_block {
+                ThreadBlock::NotBlocked => 0,
+                ThreadBlock::Sleeping(until) => until.saturating_duration_since(Instant::now())
+                    .as_micros().clamp(1, 0x7fff_ffff) as u32,
+                ThreadBlock::Mutex(_) => 0x8000_0001,
+                ThreadBlock::Semaphore(_) => 0x8000_0002,
+                ThreadBlock::Condition(..) => 0x8000_0003,
+                _ => 0x8000_0004,
+            };
+            crate::ds_swap_trace::costs::start(crate::ds_swap_trace::costs::Kind::Thread3Yield, reason)
+        } else {
+            None
+        };
         assert!(!self.threads[self.current_thread].is_blocked());
         log_dbg!(
             "Thread {} yielding on {:?}",
@@ -2534,7 +2596,7 @@ impl Environment {
                                 host_sem.value
                             );
                             host_sem.value -= 1;
-                            host_sem.waiting.remove(&self.current_thread);
+                            host_sem.waiting.remove(&thread_id);
                             self.threads[thread_id].blocked_by = ThreadBlock::NotBlocked;
                             return thread_id;
                         }
@@ -2649,6 +2711,10 @@ impl Environment {
             if let Some(next_awakening) = next_awakening {
                 let duration = next_awakening.duration_since(Instant::now());
                 log_dbg!("All threads blocked/asleep, sleeping for {:?}.", duration);
+                #[cfg(all(windows, feature = "r8-frame-costs"))]
+                let _cost = crate::ds_swap_trace::costs::start(
+                    crate::ds_swap_trace::costs::Kind::Sleep, duration.as_micros().min(u32::MAX as u128) as u32,
+                );
                 std::thread::sleep(duration);
                 // Try again, there should be some thread awake now (or
                 // there will be soon, since timing is approximate).
@@ -2753,6 +2819,7 @@ impl Drop for Environment {
         if self.objc.is_null() {
             return;
         }
+        window::ds_set_independent_combat_enabled(false);
         if let Some(w) = self.window.as_mut() {
             w.on_main_stack = false;
         }

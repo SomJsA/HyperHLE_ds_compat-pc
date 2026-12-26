@@ -20,13 +20,32 @@ use super::GLES;
 const PVRTC_CACHE_MAX_ENTRIES: usize = 12;
 const PVRTC_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
+// Keep the decoded Vec allocation on Win64. Converting Vec to Rc<[u32]>
+// would copy the entire texture once more before handing it to the driver.
+#[cfg(all(windows, target_arch = "x86_64"))]
+type CachedPixels = std::rc::Rc<Vec<u32>>;
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+type CachedPixels = std::rc::Rc<[u32]>;
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn loading_chain_tests_cache_holds_original_texture_buffer() {
+    let pixels = vec![0x01ab_cdefu32; 1024];
+    let before = pixels.as_ptr();
+    let cached: CachedPixels = pixels.into();
+    let upload = cached.clone();
+    drop(cached);
+    assert_eq!(upload.as_ptr(), before);
+    assert!(upload.iter().all(|&p| p == 0x01ab_cdef));
+}
+
 struct PvrtcCacheEntry {
     key: u64,
     is_2bit: bool,
     width: u32,
     height: u32,
     /// Decoded RGBA8 (one `u32` per texel, as returned by `decode_pvrtc`).
-    pixels: std::rc::Rc<[u32]>,
+    pixels: CachedPixels,
 }
 
 use std::cell::RefCell;
@@ -229,6 +248,10 @@ pub fn try_decode_pvrtc(
     border: GLint,
     pvrtc_data: &[u8],
 ) -> bool {
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _pvsoftware = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::PvSoftware, width as u32,
+    );
     let is_2bit = match internalformat {
         gles11::COMPRESSED_RGB_PVRTC_4BPPV1_IMG | gles11::COMPRESSED_RGBA_PVRTC_4BPPV1_IMG => false,
         gles11::COMPRESSED_RGB_PVRTC_2BPPV1_IMG | gles11::COMPRESSED_RGBA_PVRTC_2BPPV1_IMG => true,
@@ -322,7 +345,7 @@ pub fn try_decode_pvrtc(
         }
     });
 
-    let pixels: std::rc::Rc<[u32]> = cached.unwrap_or_else(|| {
+    let pixels: CachedPixels = cached.unwrap_or_else(|| {
         // Second-tier lookup: on-disk decode cache (survives restarts).
         // Cache-key discriminator: RGB vs RGBA PVRTC of identical payloads
         // decode differently (alpha channel), so distinguish them on disk.
@@ -330,13 +353,8 @@ pub fn try_decode_pvrtc(
             internalformat,
             gles11::COMPRESSED_RGB_PVRTC_4BPPV1_IMG | gles11::COMPRESSED_RGB_PVRTC_2BPPV1_IMG
         );
-        let decoded: Vec<u32> = super::pvrtc_disk_cache::load(key, is_2bit, is_opaque, width_u, height_u)
-            .unwrap_or_else(|| {
-                let decoded: Vec<u32> = crate::image::decode_pvrtc(pvrtc_data, is_2bit, width_u, height_u);
-                super::pvrtc_disk_cache::store(key, is_2bit, is_opaque, width_u, height_u, &decoded);
-                decoded
-            });
-        let decoded: std::rc::Rc<[u32]> = decoded.into();
+        let decoded = source_pixels(pvrtc_data, key, is_2bit, is_opaque, width_u, height_u);
+        let decoded: CachedPixels = decoded.into();
         PVRTC_DECODE_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             // Evict least-recently-used entries until the new entry fits
@@ -379,6 +397,36 @@ pub fn try_decode_pvrtc(
         )
     };
     true
+}
+
+// Keep the original PVRTC byte stream and every mip level. Change only
+// whether obtaining the decoded pixels needs an individual file operation.
+fn source_pixels(
+    data: &[u8], key: u64, is_2bit: bool, opaque: bool, width: u32, height: u32,
+) -> Vec<u32> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if crate::ds_pc_chapter_load::active() && crate::ds_pc_chapter_load::small_level(width, height) {
+        return crate::image::decode_pvrtc(data, is_2bit, width, height);
+    }
+    super::pvrtc_disk_cache::load(key, is_2bit, opaque, width, height).unwrap_or_else(|| {
+        let decoded = crate::image::decode_pvrtc(data, is_2bit, width, height);
+        super::pvrtc_disk_cache::store(key, is_2bit, opaque, width, height, &decoded);
+        decoded
+    })
+}
+
+// Cache only the pristine base pixels. Reapply alpha-aware filtering and
+// any developer overrides afterwards, never persist the modified result.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn opening_pixels(
+    data: &[u8], is_2bit: bool, format: GLenum, width: u32, height: u32,
+) -> Vec<u32> {
+    if !crate::ds_pc_chapter_load::active() {
+        return crate::image::decode_pvrtc(data, is_2bit, width, height);
+    }
+    let opaque = matches!(format,
+        gles11::COMPRESSED_RGB_PVRTC_4BPPV1_IMG | gles11::COMPRESSED_RGB_PVRTC_2BPPV1_IMG);
+    source_pixels(data, fnv1a_hash(data), is_2bit, opaque, width, height)
 }
 
 pub struct PalettedTextureFormat {

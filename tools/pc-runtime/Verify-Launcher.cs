@@ -94,7 +94,22 @@ namespace DeadSpaceBootstrap
                 }
                 var msaa = (ComboBox)typeof(LauncherForm).GetField("msaaSamples", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                 var anisotropy = (ComboBox)typeof(LauncherForm).GetField("anisotropy", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                if (msaa.Items.Count != 4 || anisotropy.Items.Count != 4) throw new Exception("Direct graphics controls missing");
+                var renderPercent = (ComboBox)typeof(LauncherForm).GetField("supersampling", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                if (msaa.Items.Count != 3 || anisotropy.Items.Count != 4 || renderPercent.Items.Count != 5) throw new Exception("Direct graphics controls missing");
+                var load = typeof(LauncherForm).GetMethod("LoadSamplingSettings", BindingFlags.Instance | BindingFlags.NonPublic);
+                var save = typeof(LauncherForm).GetMethod("SaveSamplingSettings", BindingFlags.Instance | BindingFlags.NonPublic);
+                foreach (string pct in new[] { "", "100", "125", "150", "175", "200", "900" })
+                {
+                    var preferences = new System.Collections.Generic.Dictionary<string, string> { { "msaa", "8" }, { "anisotropy", "8" } };
+                    if (pct != "") preferences["supersample"] = pct;
+                    load.Invoke(form, new object[] { preferences });
+                    var settings = new System.Collections.Generic.List<string>();
+                    save.Invoke(form, new object[] { settings });
+                    string expected = pct == "" || pct == "900" ? "100" : pct;
+                    if (!settings.Contains("supersample=" + expected) || !settings.Contains("msaa=4") || !settings.Contains("anisotropy=8"))
+                        throw new Exception("Unexpected graphics migration for supersample=" + pct);
+                }
+                Console.WriteLine("PASS: supersample defaults and round trips, legacy MSAA migration, independent anisotropy.");
             }
             Console.WriteLine(skipSaveFixture
                 ? "PASS: UI-only mode; 6 offscreen pages plus expanded settings, no overlapping inputs, direct graphics controls; save fixture not opened."

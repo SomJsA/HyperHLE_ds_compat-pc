@@ -10,16 +10,17 @@ namespace DeadSpaceBootstrap
     internal sealed partial class LauncherForm
     {
         private static readonly string[] PadActions = { "interact", "kinesis", "reload", "stasis", "melee", "primary", "cursor", "pause", "locator", "quick_turn" };
-        private static readonly string[] PadNames = { "交互 / QTE", "念力", "装弹", "静滞", "近战 / 踩踏", "瞄准时主攻击", "光标模式", "暂停 / 恢复", "定位器（默认 R3）", "快速转身（默认 L3）" };
+        private static readonly string[] PadNames = { "交互 / QTE", "念力", "装弹", "静滞", "交互 / 近战", "主攻击 / 锯击", "短按暂停 / 长按光标", "暂停 / 恢复", "定位器（默认 R3）", "快速转身（默认 L3）" };
         private static readonly string[] PadDefaults = { "A", "B", "X", "Y", "LB", "RB", "START", "BACK", "RS", "LS" };
         private readonly List<ComboBox> padBoxes = new List<ComboBox>();
         private readonly ComboBox inputMode = new NoWheelComboBox();
+        private readonly CheckBox padRumble = new CheckBox();
         private readonly CheckBox padInvertX = new CheckBox();
         private readonly CheckBox padInvertY = new CheckBox();
         private readonly NumericUpDown padLookSensitivity = new NumericUpDown();
         private readonly NumericUpDown padLookDeadzone = new NumericUpDown();
 
-        private void BuildGamepadBindings(Control page)
+        private void BuildGamepadBindings(Panel page)
         {
             Heading(page, "手柄设置", "数字按钮可交换；下方有独立的摇杆镜头设置。", 22);
             for (int i = 0; i < PadActions.Length; i++)
@@ -56,6 +57,11 @@ namespace DeadSpaceBootstrap
             AddComboRow(page, "RB／RT 射击方式", 928, padFireMode, new[] { "RB 主射击／RT 副射击", "RB 切换主副模式，RT 射击" });
             padFireMode.Width = 370;
             LabelText(page, "切换模式会先完成原生切换，再射击；RT 不会同时强制切副模式。\r\n键鼠空格设置独立，位于02页。", 30, 978, 665, 44);
+            padRumble.Text = "手柄振动（开火或受伤，需要手柄支持）";
+            padRumble.SetBounds(30, 1030, 665, 34);
+            page.Controls.Add(padRumble);
+            LabelText(page, "默认键位下，收枪后 RB 锯击，RT 踩踏。LB 优先交互或按提示近战。\r\n零重力时瞄准绿色落点，按住 LT 再按 R3 或十字键上。", 30, 1078, 665, 72);
+            page.AutoScrollMinSize = new Size(710, 1170);
         }
 
         private void ResetGamepadBindings() { for (int i = 0; i < padBoxes.Count; i++) padBoxes[i].SelectedIndex = i; }

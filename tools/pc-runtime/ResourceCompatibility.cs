@@ -19,7 +19,7 @@ namespace DeadSpaceBootstrap
 
         private void BuildResourceCompatibility(Panel page)
         {
-            resourceCompatibilityInfo.SetBounds(30, 755, 650, 38);
+            resourceCompatibilityInfo.SetBounds(30, 800, 650, 38);
             resourceCompatibilityInfo.FlatStyle = FlatStyle.Flat;
             resourceCompatibilityInfo.Text = "IPA compatibility / IPA 适配与画质支持";
             resourceCompatibilityInfo.Click += delegate {
@@ -29,7 +29,7 @@ namespace DeadSpaceBootstrap
                 } catch (Exception error) { status.Text = error.Message; }
             };
             page.Controls.Add(resourceCompatibilityInfo);
-            page.AutoScrollMinSize = new System.Drawing.Size(710, 815);
+            page.AutoScrollMinSize = new System.Drawing.Size(710, 862);
         }
 
         private void ApplyGameplayEnvironment(ProcessStartInfo info)
@@ -73,7 +73,6 @@ namespace DeadSpaceBootstrap
                 overlayEnabled.Checked = resourceProfile.HdText;
                 nativeInputs.Checked = resourceProfile.Adapted || resourceProfile.Experimental;
                 nativeHud.Checked = resourceProfile.Adapted;
-                requestedTextLanguage = resourceProfile.HdText ? "zh-tieba" : "native";
                 launchReviewCompleted = false;
             }
             advancedLighting.Enabled = resourceProfile.Lighting;
@@ -125,87 +124,73 @@ namespace DeadSpaceBootstrap
             bool enabled = choice == DialogResult.Yes;
             overlayEnabled.Checked = enabled;
             nativeInputs.Checked = enabled;
-            if (!enabled) requestedTextLanguage = "native";
             PopulateTextLanguages(requestedTextLanguage);
         }
 
         private string SelectedTextLanguageId()
         {
-            if (resourceProfile == null || hdTextLanguage.SelectedIndex < 0 || hdTextLanguage.SelectedIndex >= resourceProfile.Languages.Count)
-                return requestedTextLanguage ?? "native";
-            return resourceProfile.Languages[hdTextLanguage.SelectedIndex].Id;
+            int index = hdTextLanguage.SelectedIndex;
+            if (resourceProfile == null || index < 0) return requestedTextLanguage ?? "auto";
+            return index < resourceProfile.Languages.Count ? resourceProfile.Languages[index].Id : "auto";
         }
 
         private DeadSpaceResources.IpaLanguage SelectedTextLanguage()
         {
-            if (resourceProfile == null) return null;
-            return DeadSpaceResources.IpaProfiles.FindLanguage(resourceProfile, SelectedTextLanguageId());
+            if (resourceProfile == null || !resourceProfile.HdText || (resourceProfile.Id == "unknown" && !overlayEnabled.Checked)) return null;
+            return DeadSpaceResources.IpaProfiles.ResolveLanguage(resourceProfile, SelectedTextLanguageId(),
+                DeadSpaceUi.UiLanguage.AutomaticGameLanguage);
         }
 
         private DeadSpaceResources.IpaLanguage EffectiveTextLanguage()
         {
-            if (resourceProfile == null) return null;
-            return DeadSpaceResources.IpaProfiles.EffectiveLanguage(resourceProfile, SelectedTextLanguageId());
+            var selected = SelectedTextLanguage();
+            return selected == null ? null : DeadSpaceResources.IpaProfiles.EffectiveLanguage(resourceProfile, selected.Id);
         }
 
         private DeadSpaceResources.IpaLanguage SelectedLaunchTextLanguage()
         {
-            // Keep the selected bank. The native VFS merges missing Japanese
-            // entries from English at launch; disabling the component remains
-            // a fully native path.
+            // Preserve the selected bank even for partial Japanese. The guest
+            // can resolve missing entries against the English fallback.
             return SelectedTextLanguage();
         }
 
-        private bool PrepareNativeLanguageSetting(DeadSpaceResources.IpaLanguage language)
+        private static void ApplyGameLanguage(System.Diagnostics.ProcessStartInfo info, DeadSpaceResources.IpaLanguage selected)
         {
-            if (!overlayEnabled.Checked || language == null || resourceProfile == null || resourceProfile.BundleIdentifier == null) return true;
-            string profilePath = SaveStorage.ProfilePath(SelectedDataRoot(), resourceProfile.BundleIdentifier);
-            string file = Path.Combine(profilePath, "Documents", "var", "settings.sb");
-            if (!File.Exists(file)) return true;
-            try
-            {
-                var document = new SaveDocument(file);
-                SaveValue current;
-                if (!document.Values.TryGetValue("language", out current))
-                {
-                    status.Text = "已有 settings.sb，但缺少语言字段；已保留原存档，未启动。";
-                    return false;
-                }
-                if (String.Equals(current.Value, language.Directory, StringComparison.Ordinal)) return true;
-                string backup = document.Write(new Dictionary<string, string> { { "language", language.Directory } });
-                status.Text = "已将 settings.sb 语言切换为 " + language.Directory + "；原文件备份于 " + backup;
-                return true;
-            }
-            catch (Exception error)
-            {
-                status.Text = "无法安全切换 settings.sb 语言，已保留原存档：" + error.Message;
-                return false;
-            }
+            // Read-only settings.sb translation belongs to the child's VFS.
+            info.EnvironmentVariables["TOUCHHLE_DS_PLAY_LANGUAGE"] = selected == null ? null : selected.Directory;
+            info.EnvironmentVariables["TOUCHHLE_DS_TEXT_LANGUAGE"] = selected == null ? "native" : selected.Id;
+            info.EnvironmentVariables["TOUCHHLE_DS_NATIVE_TEXT_FALLBACK"] = selected != null && !selected.Complete && !String.IsNullOrEmpty(selected.FallbackId) ? "1" : null;
+            if (selected == null) return;
+            string locale = selected.PreferredLanguages.Split(',')[0];
+            info.EnvironmentVariables["LANG"] = locale;
+            info.EnvironmentVariables["LC_ALL"] = locale;
         }
 
         private void PopulateTextLanguages(string preferred)
         {
             hdTextLanguage.Items.Clear();
             hdTextLanguage.SelectedIndex = -1;
-            if (resourceProfile != null && resourceProfile.HdText)
+            if (resourceProfile != null && resourceProfile.HdText && resourceProfile.Languages.Count > 0)
             {
+                bool en = DeadSpaceUi.UiLanguage.English;
+                int selected = resourceProfile.Languages.Count;
                 foreach (DeadSpaceResources.IpaLanguage language in resourceProfile.Languages)
-                    hdTextLanguage.Items.Add(language.Display(DeadSpaceUi.UiLanguage.English));
-                int selected = -1;
-                for (int i = 0; i < resourceProfile.Languages.Count; i++)
-                    if (String.Equals(resourceProfile.Languages[i].Id, preferred, StringComparison.OrdinalIgnoreCase)) { selected = i; break; }
-                if (selected < 0) for (int i = 0; i < resourceProfile.Languages.Count; i++)
-                    if (resourceProfile.Languages[i].HdOverlay) { selected = i; break; }
-                if (selected >= 0) { hdTextLanguage.SelectedIndex = selected; requestedTextLanguage = resourceProfile.Languages[selected].Id; }
+                {
+                    if (String.Equals(language.Id, preferred, StringComparison.OrdinalIgnoreCase)) selected = hdTextLanguage.Items.Count;
+                    hdTextLanguage.Items.Add(language.Display(en));
+                }
+                var automatic = DeadSpaceResources.IpaProfiles.ResolveLanguage(resourceProfile, "auto", DeadSpaceUi.UiLanguage.AutomaticGameLanguage);
+                hdTextLanguage.Items.Add((en ? "Auto · " : "自动 · ") + automatic.Display(en));
+                hdTextLanguage.SelectedIndex = selected;
+                requestedTextLanguage = SelectedTextLanguageId();
             }
-            if (resourceProfile == null || !resourceProfile.HdText) requestedTextLanguage = "native";
             ApplyResourceResolutionOptions();
             UpdateTextLanguageVisibility();
         }
 
         private void UpdateTextLanguageVisibility()
         {
-            bool visible = resourceProfile != null && resourceProfile.HdText && overlayEnabled.Enabled && overlayEnabled.Checked && hdTextLanguage.Items.Count > 0;
+            bool visible = resourceProfile != null && resourceProfile.HdText && overlayEnabled.Enabled && (resourceProfile.Id != "unknown" || overlayEnabled.Checked) && hdTextLanguage.Items.Count > 0;
             hdTextLanguage.Visible = hdTextLanguageLabel.Visible = visible;
             hdTextLanguage.Enabled = visible;
         }

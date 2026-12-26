@@ -191,7 +191,7 @@ namespace DeadSpaceBootstrap
             // Keep the existing navigation and advanced grouping. Diagnostics
             // are visible first; the existing advanced controls remain below.
             Panel outer=(Panel)page;
-            var diagnosticPanel=new Panel{Location=new Point(0,850),Size=new Size(710,420)};outer.Controls.Add(diagnosticPanel);page=diagnosticPanel;
+            var diagnosticPanel=new Panel{Location=new Point(0,902),Size=new Size(710,420)};outer.Controls.Add(diagnosticPanel);page=diagnosticPanel;
             AddCheck(page,playDiagnostics,0,"自动诊断（默认关闭；手动开启=按档位全量采集）",false);
             LabelText(page,"关闭时完全关闭持续诊断、场景追踪和卡顿探针；F7 仍可单次保存问题截图和信息。\r\n开启后按采集档位记录前后时序；不录屏、不记逐键输入、不自动上传。",30,40,670,48);
             problemNote.SetBounds(30,95,385,30);page.Controls.Add(problemNote);
@@ -249,11 +249,13 @@ namespace DeadSpaceBootstrap
                 foreach(string name in new[]{"res/overlay/deadspace_iphone.bin","src/ds_overlay_default.json","res/overlay/ChapterChinese.ttf","res/overlay/ChapterEnglish.ttf"})resources[name]=StartupReviewData.Value(sources,name);
                 string texture=SelectedTextureRoot();string packHash=null;
                 if(!String.IsNullOrEmpty(texture)&&File.Exists(Path.Combine(texture,"PACK.json")))using(var sha=SHA256.Create())using(var file=File.OpenRead(Path.Combine(texture,"PACK.json")))packHash=BitConverter.ToString(sha.ComputeHash(file)).Replace("-","").ToLowerInvariant();
+                string output; int renderScale;
+                object resolution = RenderResolutionDiagnostic(out output, out renderScale);
                 DiagnosticFiles.WriteNew(Path.Combine(session,"host.json"),new {schema=1,kind="deadspace-play-diagnostics",session_id=Path.GetFileName(session),wall_utc=DateTime.UtcNow.ToString("o"),
                     diagnostic_map=diagnosticMap,diagnostic_detail=diagnosticDetail.SelectedIndex,diagnostic_profile=diagnosticDetail.SelectedIndex==2?"super_full_chapter":diagnosticDetail.SelectedIndex==1?"enhanced_full_chapter":"basic",
                     implementation_commit=StartupReviewData.Text(manifest,"implementation_commit"),distribution_id=StartupReviewData.Text(manifest,"distribution_id"),cpu=detectedHardware.CpuName,gpu=detectedHardware.GpuName,
                     dedicated_gpu_bytes=detectedHardware.DedicatedBytes,os=Environment.OSVersion.ToString(),cpu_logical_count=Environment.ProcessorCount,resources=resources,
-                    requested=new {render_scale=SelectedRenderScale(),render_resolution=RenderResolutionDiagnostic(),output=SelectedOutputSize()??"internal",fps_cap=Convert.ToString(fpsCap.SelectedItem),msaa=Convert.ToString(msaaSamples.SelectedItem),anisotropy=Convert.ToString(anisotropy.SelectedItem),
+                    requested=new {render_scale=renderScale,render_resolution=resolution,output=output??"internal",fps_cap=Convert.ToString(fpsCap.SelectedItem),msaa=Convert.ToString(msaaSamples.SelectedItem),anisotropy=Convert.ToString(anisotropy.SelectedItem),
                         texture_scale=hdTextures.Checked?(texture6x.Checked?6:texture4x.Checked?4:2):1,texture_pack_manifest_sha256=packHash,fsr=Convert.ToString(fsrMode.SelectedItem),gpu_copy=gpuPresentCopy.Checked,gpu_text=gpuTextOverlay.Checked},
                     resources_identity_scope="packaged fingerprints; native mounted text fingerprint recorded by runtime; unknown resource acceptance remains unknown",
                     privacy=new {automatic_screenshots=false,explicit_F7_game_frame=true,recording=false,keystrokes=false,saves=false,automatic_upload=false,full_personal_paths=false}});

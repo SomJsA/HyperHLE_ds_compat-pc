@@ -12,6 +12,7 @@
 mod eagl;
 pub(crate) use eagl::shader_opening_fog_range;
 mod gles_guest;
+mod sampling;
 pub(crate) use gles_guest::ds_test_assist;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use gles_guest::ds_current_hud_player_public;
@@ -31,6 +32,8 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 #[derive(Default)]
 pub struct State {
     pub(crate) ds_chapter: crate::ds_chapter_overlay::State,
+    pub(crate) ds_native_dialogue: crate::ds_native_dialogue::State,
+    pub(crate) ds_chapter_page: Option<crate::ds_chapter_paging::Page>,
     pub(crate) ds_frontend_trace: crate::ds_frontend_trace::State,
     pub(crate) ds_font_roles: crate::ds_font_roles::State,
     pub(crate) ds_game_clock: crate::ds_game_clock::State,

@@ -206,6 +206,10 @@ fn creat(env: &mut Environment, path: ConstPtr<u8>, _mode: u32) -> i32 {
 }
 
 pub fn open_direct(env: &mut Environment, path: ConstPtr<u8>, flags: i32) -> FileDescriptor {
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _cost = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::Open, flags as u32,
+    );
     let known_flags = O_ACCMODE
         | O_NONBLOCK
         | O_APPEND
@@ -452,6 +456,10 @@ pub fn read(
     };
 
     let buffer_slice = env.mem.bytes_at_mut(buffer.cast(), size);
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _cost = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::Read, size as u32,
+    );
     match file.file.read(buffer_slice) {
         Ok(bytes_read) => {
             if bytes_read == 0 && size != 0 {
@@ -580,6 +588,10 @@ pub fn write(
     };
 
     let buffer_slice = env.mem.bytes_at(buffer.cast(), size);
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _cost = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::Write, size as u32,
+    );
     match file.file.write(buffer_slice) {
         Ok(bytes_written) => {
             if bytes_written < buffer_slice.len() {

@@ -47,19 +47,41 @@ fn array(mem: &mut Mem, global: u32, obj: u32, base: u32, stride: u32, component
 #[test]
 #[ignore = "requires explicit private unchanged IPA code fixture; no copyrighted code in Git"]
 fn pc_skin_original_arm_oracle_positions_bytes_fpscr_strides_and_controls() {
+    original_kernel_cases(false);
+}
+
+#[test]
+#[ignore = "requires explicit private unchanged normal kernel fixture"]
+fn pc_skin_original_arm_oracle_normals_bytes_fpscr_strides_and_controls() {
+    original_kernel_cases(true);
+}
+
+fn original_kernel_cases(normal: bool) {
     let path = PathBuf::from(
         std::env::var_os("TOUCHHLE_DS_SKIN_ORACLE_FIXTURE").expect("fixture env required"),
     );
     let mut mem = Mem::new();
     mem.set_null_segment_size(0x1000);
-    fixture(
-        &mut mem,
-        &path,
-        "position-arm.bin",
-        ENTRY,
-        716,
-        10538268167844965500,
-    );
+    let entry = if normal { 0x37f814 } else { ENTRY };
+    if normal {
+        fixture(
+            &mut mem,
+            &path,
+            "normal-arm.bin",
+            entry,
+            692,
+            55_936_553_603_488_786,
+        );
+    } else {
+        fixture(
+            &mut mem,
+            &path,
+            "position-arm.bin",
+            entry,
+            716,
+            10538268167844965500,
+        );
+    }
     fixture(
         &mut mem,
         &path,
@@ -79,9 +101,22 @@ fn pc_skin_original_arm_oracle_positions_bytes_fpscr_strides_and_controls() {
     for case in 0..192usize {
         let count = [1, 2, 17, 257, 844, 31][case % 6];
         let first = [0, 1, 7][case % 3];
-        let ps = [12, 16, 24, 32, 64][case % 5];
-        let ws = [16, 20, 32, 64][case % 4];
-        let is = [4, 8, 16][case % 3];
+        let packed = normal && first != 0;
+        let ps = if packed {
+            12
+        } else {
+            [12, 16, 24, 32, 64][case % 5]
+        };
+        let ws = if packed {
+            16
+        } else {
+            [16, 20, 32, 64][case % 4]
+        };
+        let is = if packed {
+            4
+        } else {
+            [4, 8, 16][if normal { (case / 3) % 3 } else { case % 3 }]
+        };
         let pos: Vec<f32> = (0..count * 3).map(|_| random(&mut seed)).collect();
         let mut wgt = vec![0.0; count * 4];
         let mut idx = vec![-1i8; count * 4];
@@ -127,7 +162,7 @@ fn pc_skin_original_arm_oracle_positions_bytes_fpscr_strides_and_controls() {
         cpu.regs_mut()[2] = count as u32;
         cpu.regs_mut()[Cpu::SP] = 0x900000;
         cpu.regs_mut()[Cpu::LR] = RETURN;
-        cpu.regs_mut()[Cpu::PC] = ENTRY;
+        cpu.regs_mut()[Cpu::PC] = entry;
         let before = *cpu.regs();
         let mut ticks = 100_000_000;
         assert!(
@@ -143,15 +178,13 @@ fn pc_skin_original_arm_oracle_positions_bytes_fpscr_strides_and_controls() {
         let actual = mem
             .get_bytes_fallible(ConstVoidPtr::from_bits(0x600000), destination.len() as u32)
             .unwrap();
-        let expected =
-            calculate(&pos, &wgt, &idx, &mat, count as u32).expect("ordinary fixture eligible");
         // Exercise actual bounded guest byte views, with every original stride
         // and nonzero starting vertex retained rather than packed copies.
         let view = |at, len| {
             mem.get_bytes_fallible(ConstVoidPtr::from_bits(at), len)
                 .unwrap()
         };
-        let borrowed = strided::calculate(&strided::Inputs {
+        let input = strided::Inputs {
             positions: view(
                 0x100000 + (first * ps) as u32,
                 ((count - 1) * ps + 12) as u32,
@@ -169,16 +202,24 @@ fn pc_skin_original_arm_oracle_positions_bytes_fpscr_strides_and_controls() {
             index_stride: is,
             matrices: view(0x400000, (mat.len() * 4) as u32),
             count: count as u32,
-        })
-        .expect("ordinary original guest strided fixture");
-        assert_eq!(
-            borrowed.bytes, expected.bytes,
-            "strided versus packed/original bytes case{case}"
-        );
-        assert_eq!(
-            borrowed.flags, expected.flags,
-            "strided fullFPSCR flags case{case}"
-        );
+        };
+        let expected = if normal {
+            strided::calculate_test(&input, true).expect("normal candidate")
+        } else {
+            let expected =
+                calculate(&pos, &wgt, &idx, &mat, count as u32).expect("ordinary fixture");
+            let borrowed =
+                strided::calculate(&input).expect("ordinary original guest strided fixture");
+            assert_eq!(
+                borrowed.bytes, expected.bytes,
+                "strided versus packed/original bytes case{case}"
+            );
+            assert_eq!(
+                borrowed.flags, expected.flags,
+                "strided fullFPSCR flags case{case}"
+            );
+            expected
+        };
         assert_eq!(
             &actual[..first * 12],
             &destination[..first * 12],
@@ -198,7 +239,7 @@ fn pc_skin_original_arm_oracle_positions_bytes_fpscr_strides_and_controls() {
         passed += 1;
         vertices += count;
     }
-    println!("ARM oracle passed{passed} cases/{vertices} vertices, packed+borrowed strided fulloutput+FPSCR+calleeGPR+guards; elapsed_ms={} includes fixture copies,JIT and kernels; not FPS",start.elapsed().as_millis());
+    println!("ARM oracle normal={normal} passed{passed} cases/{vertices} vertices, bounded strided fulloutput+FPSCR+calleeGPR+guards; elapsed_ms={} includes fixture copies,JIT and kernels; not FPS",start.elapsed().as_millis());
 }
 #[test]
 #[allow(deprecated)]

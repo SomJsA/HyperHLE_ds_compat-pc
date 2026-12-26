@@ -25,7 +25,7 @@ namespace DeadSpaceUninstaller
                 DialogResult answer = MessageBox.Show(
                     "将移除程序文件、桌面与开始菜单快捷方式和卸载登记。\n\n" +
                     "GameData、Documents 配置和三槽存档不会删除。",
-                    "卸载 DEAD SPACE MOBILE",
+                    "卸载 DeadSpaceMobile-Restored",
                     MessageBoxButtons.OKCancel,
                     MessageBoxIcon.Question);
                 if (answer != DialogResult.OK)

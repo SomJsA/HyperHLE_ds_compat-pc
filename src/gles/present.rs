@@ -1085,6 +1085,18 @@ unsafe fn update_present_safe_history(
 /// `TOUCHHLE_DS_PRESENT_CAPTURE_AT` (default 600) chooses the frame number, or
 /// `TOUCHHLE_DS_PRESENT_CAPTURE_AFTER_MS` chooses a wall-clock delay instead.
 pub(crate) unsafe fn maybe_capture_present_backbuffer(gles: &mut dyn GLES, viewport: (u32, u32, u32, u32)) {
+    // The recorder is tested directly without a live GL window.
+    #[cfg(all(target_os = "windows", not(test)))]
+    crate::ds_frame_dump::present(viewport, |rgba| {
+        // Read only the composed game viewport, before swap. Restore ES pack
+        // state even when the guest uses 8-byte alignment and an odd width.
+        let mut pack = 4;
+        gles.GetIntegerv(gles11::PACK_ALIGNMENT, &mut pack);
+        gles.PixelStorei(gles11::PACK_ALIGNMENT, 1);
+        gles.ReadPixels(viewport.0 as _, viewport.1 as _, viewport.2 as _, viewport.3 as _,
+            gles11::RGBA, gles11::UNSIGNED_BYTE, rgba.as_mut_ptr().cast());
+        gles.PixelStorei(gles11::PACK_ALIGNMENT, pack);
+    });
     let Ok(path) = std::env::var("TOUCHHLE_DS_PRESENT_CAPTURE") else {
         return;
     };
@@ -1608,7 +1620,7 @@ pub unsafe fn present_frame(
         gles.DisableClientState(gles11::COLOR_ARRAY);
         gles.Color4f(1.0, 1.0, 1.0, 1.0);
     }
-    super::ds_input_prompts::draw(gles);
+    super::ds_input_prompts::draw(gles, (viewport.2, viewport.3));
     crate::ds_diagnostics::capture_problem_frame(gles,viewport);
     maybe_capture_present_backbuffer(gles, viewport);
     gles.gpu_profile_end(3);

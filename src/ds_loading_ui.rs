@@ -8,6 +8,10 @@ static READY: AtomicBool = AtomicBool::new(false);
 static FOOTER_REPLACED: AtomicBool = AtomicBool::new(false);
 static IPAD_WAIT_PAGE: AtomicBool = AtomicBool::new(false);
 static REQUEST: AtomicU32 = AtomicU32::new(0);
+/// Last frame where the native loading layer was observed. The loading tip is
+/// a cached 2D layer, so present/input side needs a bounded lease rather than
+/// the two-frame continue-label window.
+static LAYER_AT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) const DRAW_PUSH: u32 = 0xe92d_40f0;
 
@@ -119,9 +123,20 @@ pub(super) fn reset() {
     FOOTER_REPLACED.store(false, Relaxed);
     IPAD_WAIT_PAGE.store(false, Relaxed);
     cancel();
+    LAYER_AT.store(0, Relaxed);
 }
 pub(super) fn cancel() {
     REQUEST.store(0, Relaxed);
+}
+
+pub(super) fn layer_active() -> bool {
+    let at = LAYER_AT.load(Relaxed);
+    at != 0
+        && crate::ds_frontend_controller::state() <= 15
+        && crate::window::DS_FRAME_COUNTER
+            .load(Relaxed)
+            .saturating_sub(at)
+            <= 900
 }
 
 pub(super) fn observe(env: &Environment, owner: u32) {
@@ -130,6 +145,7 @@ pub(super) fn observe(env: &Environment, owner: u32) {
         cancel();
     }
     FRAME.store(crate::window::DS_FRAME_COUNTER.load(Relaxed), Relaxed);
+    LAYER_AT.store(crate::window::DS_FRAME_COUNTER.load(Relaxed), Relaxed);
     let ready = ready_byte(env, owner, offset);
     // The 1.3.11 front end can present the ready layer without calling this
     // draw entry again. Its verified loading page stays active until the layer gives
@@ -139,8 +155,12 @@ pub(super) fn observe(env: &Environment, owner: u32) {
     }
     crate::ds_diagnostics::loading(crate::window::DS_FRAME_COUNTER.load(Relaxed),ready);
     if READY.swap(ready, Relaxed) != ready {
-        echo!("[DSloadingUI] owner={owner:#x} ready={ready}");
+        echo!("[DSloadingUI] owner={owner:#x} ready={ready} frame={}", crate::window::DS_FRAME_COUNTER.load(Relaxed));
     }
+}
+
+pub(super) fn layer_owner() -> u32 {
+    OWNER.load(Relaxed)
 }
 
 pub(super) fn active() -> bool {

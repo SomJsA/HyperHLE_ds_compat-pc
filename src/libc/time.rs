@@ -629,6 +629,8 @@ fn nanosleep(env: &mut Environment, rqtp: ConstPtr<timespec>, _rmtp: MutPtr<time
     log_dbg!("nanosleep {} {}", tv_sec, tv_nsec);
 
     let total_sleep = Duration::from_secs(tv_sec) + Duration::from_nanos(tv_nsec);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let total_sleep = crate::ds_pc_chapter_load::world_idle_wait(env, total_sleep);
     env.sleep(total_sleep);
 
     0

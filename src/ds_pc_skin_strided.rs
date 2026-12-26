@@ -1,5 +1,7 @@
 //! Bounded borrowed inputs for the synchronous CPU skin kernel. No guest writes.
-use super::{Output, OutputView};
+#[cfg(test)]
+use super::Output;
+use super::OutputView;
 
 pub(crate) struct Inputs<'a> {
     pub positions: &'a [u8],
@@ -13,8 +15,8 @@ pub(crate) struct Inputs<'a> {
 }
 
 extern "C" {
-    fn touchHLE_pc_skin_positions_strided(
-        dst: *mut f32,
+    fn touchHLE_pc_skin_vectors_strided_le(
+        dst: *mut u8,
         pos: *const u8,
         pos_stride: u32,
         wgt: *const u8,
@@ -23,6 +25,7 @@ extern "C" {
         idx_stride: u32,
         mat: *const u8,
         count: u32,
+        normal: u32,
     ) -> u32;
 }
 
@@ -31,7 +34,7 @@ fn word(data: &[u8], at: usize) -> u32 {
 }
 fn ordinary(bits: u32) -> bool {
     let bits = bits & 0x7fff_ffff;
-    bits == 0 || (bits & 0x7f80_0000 != 0 && bits & 0x7f80_0000 != 0x7f80_0000)
+    (bits == 0) | (bits.wrapping_sub(0x0080_0000) < 0x7f00_0000)
 }
 fn shape(data: &[u8], stride: usize, components: usize, max: usize, n: usize) -> bool {
     n > 0
@@ -44,7 +47,7 @@ fn shape(data: &[u8], stride: usize, components: usize, max: usize, n: usize) ->
 
 // Needed before borrowing the exact palette span. No float operations, input
 // copies or allocation, and no read of inactive bone indices past termination.
-pub(crate) fn palette_matrices(
+fn palette_matrices(
     weights: &[u8],
     weight_stride: usize,
     indices: &[u8],
@@ -55,100 +58,138 @@ pub(crate) fn palette_matrices(
     if !shape(weights, weight_stride, 16, 64, n) || !shape(indices, index_stride, 4, 16, n) {
         return Err("strided-weight-index-shape");
     }
-    let mut maximum = 0usize;
-    for i in 0..n {
+    let mut maximum = 0u8;
+    for (ws, ids) in weights
+        .chunks(weight_stride)
+        .zip(indices.chunks(index_stride))
+    {
+        // shape() guarantees even the final partial stride has four components.
+        let ws = &ws[..16];
+        let ids = &ids[..4];
         for b in 0..4 {
-            let bits = word(weights, i * weight_stride + b * 4);
+            let bits = word(ws, b * 4);
             if b != 0 && bits & 0x7000_0000 == 0 {
                 break;
             }
-            let index = indices[i * index_stride + b] as i8;
-            if index < 0 || !ordinary(bits) {
+            if !ordinary(bits) {
                 return Err("strided-weight-index");
             }
-            maximum = maximum.max(index as usize);
+            maximum = maximum.max(ids[b]);
         }
     }
-    Ok(maximum + 1)
+    // Guest bone indices are signed. Testing the unsigned maximum catches
+    // every negative index before any matrix access.
+    if maximum > i8::MAX as u8 {
+        return Err("strided-weight-index");
+    }
+    Ok(usize::from(maximum) + 1)
 }
 
-pub(crate) fn calculate(input: &Inputs<'_>) -> Result<Output, &'static str> {
-    let n = input.count as usize;
-    if !shape(input.positions, input.position_stride, 12, 64, n)
-        || input.matrices.is_empty()
-        || input.matrices.len() % 64 != 0
-        || input.matrices.len() > 128 * 64
-    {
+// This module is built only on Windows x86-64. Classify packed f32s as
+// integers so FTZ/DAZ and sticky exceptions never affect validation.
+fn packed_ordinary(data: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    debug_assert_eq!(data.len() % 4, 0);
+    let mut blocks = data.chunks_exact(16);
+    // SAFETY: SSE2 is baseline on x86-64. Each unaligned load stays inside
+    // a full 16-byte chunk. Padding and the scalar tail are never overread.
+    let valid = unsafe {
+        let mut all = _mm_set1_epi32(-1);
+        for block in &mut blocks {
+            let bits = _mm_loadu_si128(block.as_ptr().cast());
+            let mag = _mm_and_si128(bits, _mm_set1_epi32(0x7fff_ffff));
+            let zero = _mm_cmpeq_epi32(mag, _mm_setzero_si128());
+            let normal = _mm_and_si128(
+                _mm_cmpgt_epi32(mag, _mm_set1_epi32(0x007f_ffff)),
+                _mm_cmplt_epi32(mag, _mm_set1_epi32(0x7f80_0000)),
+            );
+            all = _mm_and_si128(all, _mm_or_si128(normal, zero));
+        }
+        _mm_movemask_epi8(all) == 0xffff
+    };
+    valid
+        && blocks
+            .remainder()
+            .chunks_exact(4)
+            .all(|v| ordinary(u32::from_le_bytes(v.try_into().unwrap())))
+}
+
+// Only a checked view can reach the native kernel. Borrow the exact palette
+// span from the caller after resolving active indices once.
+pub(crate) struct Checked<'a>(Inputs<'a>);
+
+pub(crate) fn check<'a>(
+    count: u32,
+    (positions, position_stride): (&'a [u8], usize),
+    (weights, weight_stride): (&'a [u8], usize),
+    (indices, index_stride): (&'a [u8], usize),
+    palette: impl FnOnce(usize) -> Result<&'a [u8], &'static str>,
+) -> Result<Checked<'a>, &'static str> {
+    if !shape(positions, position_stride, 12, 64, count as usize) {
         return Err("strided-shape");
     }
-    let matrices = palette_matrices(
-        input.weights,
-        input.weight_stride,
-        input.indices,
-        input.index_stride,
-        input.count,
-    )?;
-    if matrices > input.matrices.len() / 64 {
+    let needed = palette_matrices(weights, weight_stride, indices, index_stride, count)?;
+    let matrices = palette(needed)?;
+    if matrices.len() % 64 != 0 || matrices.len() > 128 * 64 {
+        return Err("strided-shape");
+    }
+    if matrices.len() < needed * 64 {
         return Err("strided-palette-index");
     }
-    validate_floats(input)?;
-    calculate_validated(input)
-}
-
-/// Validate only the borrowed floating-point views. Palette/index shape is
-/// checked separately by `palette_matrices` because capture needs its result
-/// to locate the exact matrix span once.
-pub(crate) fn validate_floats(input: &Inputs<'_>) -> Result<(), &'static str> {
-    let n = input.count as usize;
-    for i in 0..n {
-        for c in 0..3 {
-            if !ordinary(word(input.positions, i * input.position_stride + c * 4)) {
-                return Err("strided-fp-input");
-            }
-        }
-    }
-    if input
-        .matrices
-        .chunks_exact(4)
-        .any(|v| !ordinary(u32::from_le_bytes(v.try_into().unwrap())))
-    {
+    let coords_ok = if position_stride == 12 {
+        packed_ordinary(positions)
+    } else {
+        positions.chunks(position_stride).all(|xyz| {
+            let xyz = &xyz[..12];
+            ordinary(word(xyz, 0)) & ordinary(word(xyz, 4)) & ordinary(word(xyz, 8))
+        })
+    };
+    if !coords_ok || !packed_ordinary(matrices) {
         return Err("strided-fp-input");
     }
-    Ok(())
+    Ok(Checked(Inputs {
+        positions,
+        position_stride,
+        weights,
+        weight_stride,
+        indices,
+        index_stride,
+        matrices,
+        count,
+    }))
 }
 
-/// Run the borrowed-input kernel after capture has validated all views.
-pub(crate) fn calculate_validated(input: &Inputs<'_>) -> Result<Output, &'static str> {
-    let mut output = Vec::new();
-    calculate_validated_into(input, &mut output)
+#[cfg(test)]
+pub(crate) fn calculate(input: &Inputs<'_>) -> Result<Output, &'static str> {
+    calculate_test(input, false)
 }
 
-/// Run the validated strided kernel with caller-owned output storage.
-pub(crate) fn calculate_validated_into(
-    input: &Inputs<'_>,
-    output: &mut Vec<f32>,
-) -> Result<Output, &'static str> {
+#[cfg(test)]
+pub(crate) fn calculate_test(input: &Inputs<'_>, normal: bool) -> Result<Output, &'static str> {
+    let checked = check(
+        input.count,
+        (input.positions, input.position_stride),
+        (input.weights, input.weight_stride),
+        (input.indices, input.index_stride),
+        |_| Ok(input.matrices),
+    )?;
     let mut bytes = Vec::new();
-    let view = calculate_validated_into_reuse(input, output, &mut bytes)?;
-    Ok(Output {
-        bytes: view.bytes.to_vec(),
-        flags: view.flags,
-    })
+    let flags = calculate_vectors(&checked, &mut bytes, normal)?.flags;
+    Ok(Output { bytes, flags })
 }
 
-pub(crate) fn calculate_validated_into_reuse<'a>(
-    input: &Inputs<'_>,
-    output: &mut Vec<f32>,
+pub(crate) fn calculate_vectors<'a>(
+    Checked(input): &Checked<'_>,
     bytes: &'a mut Vec<u8>,
+    normal: bool,
 ) -> Result<OutputView<'a>, &'static str> {
-    let n = input.count as usize;
-    output.clear();
-    output.resize(n * 3, 0.0);
+    // No staging f32 buffer. Each successful call replaces every output byte.
+    bytes.resize(input.count as usize * 12, 0);
     // Exact spans, bounded strides, all active indices and float bit patterns
     // validated above. Borrowed inputs remain immutable for this synchronous call.
     let flags = unsafe {
-        touchHLE_pc_skin_positions_strided(
-            output.as_mut_ptr(),
+        touchHLE_pc_skin_vectors_strided_le(
+            bytes.as_mut_ptr(),
             input.positions.as_ptr(),
             input.position_stride as u32,
             input.weights.as_ptr(),
@@ -157,12 +198,13 @@ pub(crate) fn calculate_validated_into_reuse<'a>(
             input.index_stride as u32,
             input.matrices.as_ptr(),
             input.count,
+            u32::from(normal),
         )
     };
     if flags & 0x8000_0000 != 0 {
         return Err("fp-exception-native-required");
     }
-    Ok(super::pack_bytes(output, bytes, flags))
+    Ok(OutputView { bytes, flags })
 }
 
 #[cfg(test)]
@@ -253,6 +295,28 @@ mod tests {
     }
 
     #[test]
+    fn normals_omit_translation_for_every_active_weight() {
+        fn pack(x: &[f32]) -> Vec<u8> {
+            x.iter().flat_map(|w| w.to_le_bytes()).collect()
+        }
+        let xyz = pack(&[2.0, 4.0, -8.0]);
+        let weights = pack(&[0.75, 0.25, 0.0, 0.0]);
+        let mut matrices = [0.0f32; 32];
+        for k in [0, 5, 10] {
+            matrices[k] = 1.0;
+            matrices[k + 16] = -1.0;
+        }
+        matrices[12] = 4.0;
+        matrices[29] = 8.0;
+        let mat = pack(&matrices);
+        let data = input(&xyz, &weights, &[0, 1, 255, 255], &mat);
+        assert_eq!(calculate(&data).unwrap().bytes, pack(&[4.0, 4.0, -4.0]));
+        let result = calculate_test(&data, true).unwrap();
+        assert_eq!(result.bytes, pack(&[1.0, 2.0, -4.0]));
+        assert_eq!(result.flags, 0);
+    }
+
+    #[test]
     fn unaligned_byte_views_padding_and_multiple_strides_match_packed() {
         let n = 17;
         let pos = (0..n * 3)
@@ -312,5 +376,85 @@ mod tests {
             assert_eq!(m[0], 0xff);
             assert_eq!(idx[0], 0xee);
         }
+    }
+
+    #[test]
+    fn packed_integer_check_matches_scalar_for_unaligned_vectors_and_tails() {
+        let patterns = [
+            0u32,
+            0x8000_0000,
+            1,
+            0x007f_ffff,
+            0x0080_0000,
+            0x7f7f_ffff,
+            0x7f80_0000,
+            0x7f80_0001,
+            0x7fc0_0000,
+            0x8000_0001,
+            0x807f_ffff,
+            0x8080_0000,
+            0xff7f_ffff,
+            0xff80_0000,
+            0xffc0_1234,
+        ];
+        for width in 1..=17 {
+            let mut buf = vec![0xff; 1 + width * 4];
+            let data = &mut buf[1..];
+            data.fill(0);
+            for i in 0..width {
+                for bits in patterns {
+                    data[i * 4..i * 4 + 4].copy_from_slice(&bits.to_le_bytes());
+                    let v = f32::from_bits(bits);
+                    let expected = v.is_normal() || bits & 0x7fff_ffff == 0;
+                    assert_eq!(ordinary(bits), expected);
+                    assert_eq!(packed_ordinary(data), expected, "lane {i}/{width} {bits:x}");
+                }
+                data[i * 4..i * 4 + 4].fill(0);
+            }
+        }
+    }
+
+    #[test]
+    fn strided_padding_is_ignored_and_invalid_active_indices_never_borrow_a_palette() {
+        let mut pos = [0u8; 28];
+        pos[12..16].fill(0xff);
+        let mut weights = [0u8; 36];
+        for i in [0, 20] {
+            weights[i..i + 4].copy_from_slice(&1.0_f32.to_le_bytes());
+        }
+        weights[16..20].fill(0xff);
+        let mut indices = [255; 9];
+        indices[0] = 0;
+        indices[5] = 127;
+        let palette = [0u8; 128 * 64];
+        let checked = check(2, (&pos, 16), (&weights, 20), (&indices, 5), |n| {
+            assert_eq!(n, 128);
+            Ok(&palette)
+        })
+        .unwrap();
+        let mut bytes = vec![0xab; 1024];
+        let result = calculate_vectors(&checked, &mut bytes, true).unwrap();
+        assert_eq!(result.bytes, &[0; 24]);
+        indices[5] = 128;
+        assert!(
+            check(2, (&pos, 16), (&weights, 20), (&indices, 5), |_| panic!(
+                "invalid signed index"
+            ))
+            .is_err()
+        );
+        indices[5] = 0;
+        weights[24..28].copy_from_slice(&0.25_f32.to_le_bytes());
+        assert!(
+            check(2, (&pos, 16), (&weights, 20), (&indices, 5), |_| panic!(
+                "invalid second influence"
+            ))
+            .is_err()
+        );
+        weights[24..28].fill(0);
+        pos[24..28].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        assert!(check(2, (&pos, 16), (&weights, 20), (&indices, 5), |_| Ok(
+            &palette
+        ))
+        .is_err());
     }
 }

@@ -402,7 +402,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         );
     }
     std::mem::drop(gles);
-    window.swap_window();
+    window.swap_window(crate::ds_swap_trace::Source::Composition);
 
     crate::frameworks::store_kit::maybe_unlock_mtx(env);
     animation_state.update_started_and_finished_animations(env);

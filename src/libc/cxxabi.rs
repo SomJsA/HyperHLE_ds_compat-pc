@@ -302,40 +302,15 @@ fn __cxa_call_unexpected(env: &mut Environment, _exc: MutVoidPtr) {
     }
 }
 
-/// Itanium ABI `__dynamic_cast`:
-///
-/// ```c
-/// void *__dynamic_cast(const void *src,
-///                      const __class_type_info *src_type,
-///                      const __class_type_info *dst_type,
-///                      ptrdiff_t src2dst_offset);
-/// ```
-///
-/// Returns the casted pointer on success, or NULL on failure (the cast
-/// does not apply / a `dynamic_cast<T*>` should evaluate to nullptr).
-///
-/// touchHLE has no real RTTI walk because every Itanium type_info vtable
-/// is stubbed (see [crate::dyld::do_non_lazy_linking]). We can't ever
-/// say "yes this is the right cast", so always returning NULL is the
-/// only safe answer — it matches the language semantics for failed
-/// casts. Apps that rely on dynamic_cast to *succeed* (rather than just
-/// using it as a defensive nullptr check) will still misbehave, but
-/// they were already going to crash on the broken vtables anyway.
-/// Base addresses of the stubbed Itanium RTTI vtables, published by
-/// [crate::dyld] when the corresponding symbols are linked.
-/// Index 0 = `__class_type_info`, 1 = `__si_class_type_info`,
-/// 2 = `__vmi_class_type_info`.
-pub static RTTI_VTABLE_ADDRS: Mutex<[u32; 3]> = Mutex::new([0; 3]);
-
-fn rtti_u32(env: &mut Environment, addr: u32) -> u32 {
-    env.mem.read(ConstPtr::<u32>::from_bits(addr))
+fn rtti_u32(mem: &crate::mem::Mem, addr: u32) -> u32 {
+    mem.read(ConstPtr::<u32>::from_bits(addr))
 }
 
-fn rtti_typeinfo_name(env: &mut Environment, ti: u32) -> String {
+fn rtti_typeinfo_name(env: &Environment, ti: u32) -> String {
     if ti == 0 {
         return "<null>".to_string();
     }
-    let namep = rtti_u32(env, ti.wrapping_add(4));
+    let namep = rtti_u32(&env.mem, ti.wrapping_add(4));
     if namep == 0 {
         return "<noname>".to_string();
     }
@@ -362,27 +337,23 @@ enum RttiKind {
 
 /// Classify a `std::type_info` by comparing its vptr against the stubbed
 /// RTTI vtables that [crate::dyld] created.
-fn rtti_kind(env: &mut Environment, ti: u32) -> RttiKind {
-    let vt = match RTTI_VTABLE_ADDRS.lock() {
-        Ok(v) => *v,
-        Err(_) => return RttiKind::Unknown,
-    };
-    let vptr = rtti_u32(env, ti);
+fn rtti_kind(mem: &crate::mem::Mem, vt: [u32; 3], ti: u32) -> RttiKind {
+    let vptr = rtti_u32(mem, ti);
     let is = |base: u32| base != 0 && (vptr == base || vptr == base.wrapping_add(8));
     if is(vt[0]) {
         return RttiKind::Class;
     }
     if is(vt[1]) {
-        return RttiKind::Si(rtti_u32(env, ti.wrapping_add(8)));
+        return RttiKind::Si(rtti_u32(mem, ti.wrapping_add(8)));
     }
     if is(vt[2]) {
-        let _flags = rtti_u32(env, ti.wrapping_add(8));
-        let n = rtti_u32(env, ti.wrapping_add(12));
+        let _flags = rtti_u32(mem, ti.wrapping_add(8));
+        let n = rtti_u32(mem, ti.wrapping_add(12));
         let mut bases = Vec::new();
         if n <= 64 {
             for i in 0..n {
                 let b = ti.wrapping_add(16).wrapping_add(i * 8);
-                bases.push((rtti_u32(env, b), rtti_u32(env, b.wrapping_add(4)) as i32));
+                bases.push((rtti_u32(mem, b), rtti_u32(mem, b.wrapping_add(4)) as i32));
             }
         }
         return RttiKind::Vmi(bases);
@@ -390,35 +361,68 @@ fn rtti_kind(env: &mut Environment, ti: u32) -> RttiKind {
     RttiKind::Unknown
 }
 
-/// Offset of `target` inside the complete object described by `ti`, following
-/// public non-virtual base paths. `None` if `target` is not a public base.
-fn rtti_offset(env: &mut Environment, ti: u32, target: u32, depth: u32) -> Option<i32> {
-    if depth > 16 || ti == 0 {
-        return None;
+/// Search the public, non-virtual base paths once for both sides of the cast.
+/// The first matching path for each target wins, exactly as in two independent
+/// depth-first searches. All guest fields are read afresh on the next cast.
+fn rtti_offsets(
+    mem: &crate::mem::Mem,
+    vt: [u32; 3],
+    root: u32,
+    targets: [u32; 2],
+) -> [Option<i32>; 2] {
+    struct Search<'a> {
+        mem: &'a crate::mem::Mem,
+        vt: [u32; 3],
+        targets: [u32; 2],
+        found: [Option<i32>; 2],
     }
-    if ti == target {
-        return Some(0);
-    }
-    match rtti_kind(env, ti) {
-        RttiKind::Class | RttiKind::Unknown => None,
-        RttiKind::Si(base) => rtti_offset(env, base, target, depth + 1),
-        RttiKind::Vmi(bases) => {
-            const VIRTUAL: i32 = 0x1;
-            const PUBLIC: i32 = 0x2;
-            for (bti, of) in bases {
-                if (of & PUBLIC) == 0 || (of & VIRTUAL) != 0 {
-                    continue;
+
+    impl Search<'_> {
+        fn visit(&mut self, mut ti: u32, offset: i32, mut depth: u32) {
+            while ti != 0 && depth <= 16 {
+                for i in 0..2 {
+                    if ti == self.targets[i] && self.found[i].is_none() {
+                        self.found[i] = Some(offset);
+                    }
                 }
-                let off = of >> 8;
-                if let Some(sub) = rtti_offset(env, bti, target, depth + 1) {
-                    return Some(off.wrapping_add(sub));
+                if self.found.iter().all(Option::is_some) {
+                    return;
+                }
+                match rtti_kind(self.mem, self.vt, ti) {
+                    RttiKind::Class | RttiKind::Unknown => return,
+                    RttiKind::Si(base) => {
+                        ti = base;
+                        depth += 1;
+                    }
+                    RttiKind::Vmi(bases) => {
+                        const VIRTUAL: i32 = 0x1;
+                        const PUBLIC: i32 = 0x2;
+                        for (base, flags) in bases {
+                            if flags & (VIRTUAL | PUBLIC) == PUBLIC {
+                                self.visit(base, offset.wrapping_add(flags >> 8), depth + 1);
+                                if self.found.iter().all(Option::is_some) {
+                                    break;
+                                }
+                            }
+                        }
+                        return;
+                    }
                 }
             }
-            None
         }
     }
+
+    let mut search = Search {
+        mem,
+        vt,
+        targets,
+        found: [None; 2],
+    };
+    search.visit(root, 0, 0);
+    search.found
 }
 
+/// Itanium pointer cast through a public, non-virtual base path, or null.
 fn __dynamic_cast(
     env: &mut Environment,
     src: ConstVoidPtr,
@@ -426,16 +430,20 @@ fn __dynamic_cast(
     dst_type: ConstVoidPtr,
     src2dst_offset: i32,
 ) -> ConstVoidPtr {
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _cast_cost = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::Cast, dst_type.to_bits(),
+    );
     let s = src.to_bits();
     let src_ti = src_type.to_bits();
     let dst_ti = dst_type.to_bits();
     let verbose = {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
-        N.fetch_add(1, Ordering::Relaxed) < 30
+        N.load(Ordering::Relaxed) < 30 && N.fetch_add(1, Ordering::Relaxed) < 30
     };
+    let vt = env.dyld.rtti_vtables;
     if verbose {
-        let vt = *RTTI_VTABLE_ADDRS.lock().unwrap_or_else(|e| e.into_inner());
         log!(
             "[dyncast] src={:#x} src_ti={:#x}({}) dst_ti={:#x}({}) hint={} vt=[{:#x},{:#x},{:#x}]",
             s,
@@ -456,22 +464,21 @@ fn __dynamic_cast(
         return src;
     }
     // Dynamic type: the vptr's RTTI pointer lives just before the vtable.
-    let vptr = rtti_u32(env, s);
-    let dyn_ti = if vptr >= 8 { rtti_u32(env, vptr - 4) } else { 0 };
+    let vptr = rtti_u32(&env.mem, s);
+    let dyn_ti = if vptr >= 8 { rtti_u32(&env.mem, vptr - 4) } else { 0 };
     if verbose {
         log!(
             "[dyncast]  vptr={:#x} dyn_ti={:#x}({}) kind={:?}",
             vptr,
             dyn_ti,
             rtti_typeinfo_name(env, dyn_ti),
-            rtti_kind(env, dyn_ti)
+            rtti_kind(&env.mem, vt, dyn_ti)
         );
     }
     if dyn_ti == 0 {
         return Ptr::null();
     }
-    let off_src = rtti_offset(env, dyn_ti, src_ti, 0);
-    let off_dst = rtti_offset(env, dyn_ti, dst_ti, 0);
+    let [off_src, off_dst] = rtti_offsets(&env.mem, vt, dyn_ti, [src_ti, dst_ti]);
     let result = match (off_src, off_dst) {
         (Some(a), Some(b)) => Ptr::from_bits((s as i32).wrapping_add(b).wrapping_sub(a) as u32),
         _ => Ptr::null(),
@@ -486,6 +493,9 @@ fn __dynamic_cast(
     }
     result
 }
+
+#[cfg(test)]
+mod rtti_tests;
 
 // === SjLj unwinder entry points ===
 //

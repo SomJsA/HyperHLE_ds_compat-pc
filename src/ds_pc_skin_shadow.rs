@@ -14,6 +14,7 @@ use std::{
 mod bounds;
 use bounds::{overlap, span};
 const ENTRY: u32 = 0x37fac8;
+const NORMAL: u32 = 0x37f814;
 const BKPT: u32 = 0xe1200070;
 const PUSH: u32 = 0xe92d40f0;
 const MAX_VERTICES: u32 = 32768;
@@ -38,9 +39,11 @@ pub(crate) struct State {
     configured: bool,
     disabled: bool,
     strided: bool,
-    mode_compared: u64,
-    until_recheck: u16,
-    host_calls: u64,
+    normals: bool,
+    // A position match is never evidence for a normal, or vice versa.
+    mode_compared: [u64; 2],
+    until_recheck: [u16; 2],
+    host_calls: [u64; 2],
     trigger: Option<PathBuf>,
     last_checked: u64,
     armed: bool,
@@ -98,6 +101,8 @@ pub(crate) fn prime(env: &mut Environment) {
     env.framework_state.opengles.ds_pc_skin_shadow.trigger = Some(PathBuf::from(path));
     env.framework_state.opengles.ds_pc_skin_shadow.accelerate = host;
     env.framework_state.opengles.ds_pc_skin_shadow.configured = true;
+    env.framework_state.opengles.ds_pc_skin_shadow.normals =
+        std::env::var("TOUCHHLE_DS_PC_SKIN_NORMAL").as_deref() == Ok("1");
     env.framework_state.opengles.ds_pc_skin_shadow.strided =
         std::env::var("TOUCHHLE_DS_PC_SKIN_INPUT").as_deref() == Ok("strided");
     echo!(
@@ -117,7 +122,11 @@ fn arm(env: &mut Environment) -> bool {
     if env.framework_state.opengles.ds_pc_skin_shadow.armed {
         return true;
     }
-    if fingerprint(env, ENTRY, 716) != Some(10538268167844965500)
+    let normals = s.normals;
+    if (normals
+        && (fingerprint(env, NORMAL, 692) != Some(55_936_553_603_488_786)
+            || word(env, NORMAL) != Some(PUSH)))
+        || fingerprint(env, ENTRY, 716) != Some(10538268167844965500)
         || fingerprint(env, 0x53d1a4, 16) != Some(5222870166602214087)
         || word(env, ENTRY) != Some(PUSH)
     {
@@ -126,6 +135,11 @@ fn arm(env: &mut Environment) -> bool {
     }
     env.mem.write(MutPtr::<u32>::from_bits(ENTRY), BKPT);
     env.cpu.invalidate_cache_range(ENTRY, 4);
+    if normals {
+        env.mem.write(MutPtr::<u32>::from_bits(NORMAL), BKPT);
+        env.cpu.invalidate_cache_range(NORMAL, 4);
+        echo!("[DSpc-skin-normal] armed with independent original64 verification");
+    }
     env.framework_state.opengles.ds_pc_skin_shadow.armed = true;
     true
 }
@@ -150,22 +164,22 @@ pub(crate) fn set_acceleration(env: &mut Environment, enabled: bool) {
     }
 }
 pub(crate) fn poll(env: &mut Environment) {
-    let input_request = crate::window::DS_PC_SKIN_INPUT_REQUEST.swap(-1, Relaxed);
+    let input_request = crate::window::take_pc_request(&crate::window::DS_PC_SKIN_INPUT_REQUEST);
     if input_request >= 0 {
         let s = &mut env.framework_state.opengles.ds_pc_skin_shadow;
         if s.configured && !s.disabled {
             s.strided = input_request == 1;
             // Every input-mode request starts its own original64 verification.
             // Never reuse a packed mode's matches to enable strided output.
-            s.mode_compared = 0;
-            s.until_recheck = 0;
+            s.mode_compared = [0; 2];
+            s.until_recheck = [0; 2];
             echo!(
                 "[DSpc-skin-shadow] runtime input={}; original64 warmup reset",
                 if s.strided { "strided" } else { "packed" }
             );
         }
     }
-    let request = crate::window::DS_PC_SKIN_HOST_REQUEST.swap(-1, Relaxed);
+    let request = crate::window::take_pc_request(&crate::window::DS_PC_SKIN_HOST_REQUEST);
     if request >= 0 {
         set_acceleration(env, request == 1);
     }
@@ -347,8 +361,9 @@ impl Scratch {
 fn capture_strided(
     env: &Environment,
     args: [u32; 4],
-) -> Result<(u32, crate::ds_pc_skin_math::strided::Inputs<'_>), &'static str> {
-    use crate::ds_pc_skin_math::strided::{palette_matrices, Inputs};
+    normal: bool,
+) -> Result<(u32, crate::ds_pc_skin_math::strided::Checked<'_>), &'static str> {
+    use crate::ds_pc_skin_math::strided;
     let [dest, first, count, _] = args;
     if count == 0 || count > MAX_VERTICES || first > 1_048_576 {
         return Err("vertex-range");
@@ -356,6 +371,11 @@ fn capture_strided(
     let pos = array(env, 0x00ab_b844, 3, 12, 64)?;
     let idx = array(env, 0x00ab_b848, 4, 4, 16)?;
     let wgt = array(env, 0x00ab_b84c, 4, 16, 64)?;
+    // ProcessSkinNormal applies "first" using the component counts,
+    // then advances by byte strides. Accept padded inputs only at first=0.
+    if normal && first != 0 && (pos.stride != 12 || idx.stride != 4 || wgt.stride != 16) {
+        return Err("normal-first-with-padding");
+    }
     let range = |a: &Array, size: usize| -> Result<(u32, usize), &'static str> {
         let len = (count as usize - 1) * a.stride + size;
         span(a.at, u64::from(first) * a.stride as u64, len).map(|at| (at, len))
@@ -373,27 +393,23 @@ fn capture_strided(
     let positions = bytes(env, pr.0, pr.1).ok_or("positions-unreadable")?;
     let weights = bytes(env, wr.0, wr.1).ok_or("weights-unreadable")?;
     let indices = bytes(env, ir.0, ir.1).ok_or("indices-unreadable")?;
-    let matrices = palette_matrices(weights, wgt.stride, indices, idx.stride, count)?;
-    let holder = word(env, 0x00ab_b83c).ok_or("palette-holder")?;
-    let matrix_base =
-        word(env, holder.checked_add(8).ok_or("palette-overflow")?).ok_or("palette-data")?;
-    let mr = (span(matrix_base, 0, matrices * 64)?, matrices * 64);
-    if overlap(destination, mr) {
-        return Err("aliased-palette");
-    }
-    let matrices = bytes(env, mr.0, mr.1).ok_or("palette-unreadable")?;
-    bytes(env, destination.0, destination.1).ok_or("destination-unreadable")?;
-    let input = Inputs {
-        positions,
-        position_stride: pos.stride,
-        weights,
-        weight_stride: wgt.stride,
-        indices,
-        index_stride: idx.stride,
-        matrices,
+    let input = strided::check(
         count,
-    };
-    crate::ds_pc_skin_math::strided::validate_floats(&input)?;
+        (positions, pos.stride),
+        (weights, wgt.stride),
+        (indices, idx.stride),
+        |matrices| {
+            let holder = word(env, 0x00ab_b83c).ok_or("palette-holder")?;
+            let matrix_base =
+                word(env, holder.checked_add(8).ok_or("palette-overflow")?).ok_or("palette-data")?;
+            let mr = (span(matrix_base, 0, matrices * 64)?, matrices * 64);
+            if overlap(destination, mr) {
+                return Err("aliased-palette");
+            }
+            bytes(env, mr.0, mr.1).ok_or("palette-unreadable")
+        },
+    )?;
+    bytes(env, destination.0, destination.1).ok_or("destination-unreadable")?;
     Ok((destination.0, input))
 }
 
@@ -402,18 +418,19 @@ fn evaluate(
     env: &Environment,
     args: [u32; 4],
     strided: bool,
+    normal: bool,
     scratch: &mut Scratch,
 ) -> (Result<Candidate, &'static str>, u128, u128) {
     let t = Instant::now();
-    if strided {
-        let snapshot = capture_strided(env, args);
+    if strided || normal {
+        let snapshot = capture_strided(env, args, normal);
         let capture_ns = t.elapsed().as_nanos();
         let t = Instant::now();
         let candidate = snapshot.and_then(|(dest, input)| {
-            crate::ds_pc_skin_math::strided::calculate_validated_into_reuse(
+            crate::ds_pc_skin_math::strided::calculate_vectors(
                 &input,
-                &mut scratch.output,
                 &mut scratch.output_bytes,
+                normal,
             )
             .map(|output| Candidate {
                 dest,
@@ -451,7 +468,7 @@ fn evaluate(
     }
 }
 
-fn original_after_push(env: &mut Environment) -> bool {
+fn original_after_push(env: &mut Environment, entry: u32) -> bool {
     let regs = *env.cpu.regs();
     let Some(sp) = regs[Cpu::SP].checked_sub(20).filter(|v| v & 3 == 0) else {
         return false;
@@ -476,7 +493,7 @@ fn original_after_push(env: &mut Environment) -> bool {
     }
     dest.copy_from_slice(&data);
     env.cpu.regs_mut()[Cpu::SP] = sp;
-    GuestFunction::from_addr_and_thumb_flag(ENTRY + 4, false).call_without_pushing_stack_frame(env);
+    GuestFunction::from_addr_and_thumb_flag(entry + 4, false).call_without_pushing_stack_frame(env);
     assert_eq!(
         env.cpu.regs()[Cpu::SP],
         regs[Cpu::SP],
@@ -487,27 +504,37 @@ fn original_after_push(env: &mut Environment) -> bool {
     true
 }
 fn restore(env: &mut Environment) {
-    if word(env, ENTRY) == Some(BKPT) {
-        env.mem.write(MutPtr::<u32>::from_bits(ENTRY), PUSH);
-    } else {
-        echo!("[DSpc-skin-shadow] restore conflict; unknown word retained");
+    let normals = env.framework_state.opengles.ds_pc_skin_shadow.normals;
+    for entry in [ENTRY, NORMAL] {
+        if entry == NORMAL && !normals {
+            continue;
+        }
+        if word(env, entry) == Some(BKPT) {
+            env.mem.write(MutPtr::<u32>::from_bits(entry), PUSH);
+        } else {
+            echo!("[DSpc-skin-shadow] restore conflict; unknown word retained");
+        }
+        env.cpu.invalidate_cache_range(entry, 4);
     }
-    env.cpu.invalidate_cache_range(ENTRY, 4);
     env.framework_state.opengles.ds_pc_skin_shadow.armed = false;
     env.framework_state.opengles.ds_pc_skin_shadow.accelerate = false;
 }
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
-    if !env.framework_state.opengles.ds_pc_skin_shadow.armed
-        || env.cpu.regs()[Cpu::PC] != ENTRY
-        || word(env, ENTRY) != Some(BKPT)
-    {
+    let state = &env.framework_state.opengles.ds_pc_skin_shadow;
+    if !state.armed {
+        return false;
+    }
+    let entry = env.cpu.regs()[Cpu::PC];
+    let normal = entry == NORMAL && state.normals;
+    let slot = usize::from(normal);
+    if (!normal && entry != ENTRY) || word(env, entry) != Some(BKPT) {
         return false;
     }
     if env.cpu.cpsr() & ((1 << 9) | Cpu::CPSR_THUMB) != 0 {
         restore(env);
         env.framework_state.opengles.ds_pc_skin_shadow.disabled = true;
         env.cpu
-            .branch(GuestFunction::from_addr_and_thumb_flag(ENTRY, false));
+            .branch(GuestFunction::from_addr_and_thumb_flag(entry, false));
         return true;
     }
     let start = Instant::now();
@@ -515,11 +542,11 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     let before_fp = env.cpu.fpscr();
     let strided = env.framework_state.opengles.ds_pc_skin_shadow.strided;
     let mut scratch = std::mem::take(&mut env.framework_state.opengles.ds_pc_skin_shadow.scratch);
-    let evaluated = evaluate(env, args, strided, &mut scratch);
+    let evaluated = evaluate(env, args, strided, normal, &mut scratch);
     let (candidate, capture_ns, candidate_ns) = evaluated;
     let (accelerate, matches, remaining) = {
         let s = &env.framework_state.opengles.ds_pc_skin_shadow;
-        (s.accelerate, s.mode_compared, s.until_recheck)
+        (s.accelerate, s.mode_compared[slot], s.until_recheck[slot])
     };
     let recheck = remaining == 0;
     if accelerate && matches >= 64 && !recheck {
@@ -532,7 +559,7 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
                 restore(env);
                 env.framework_state.opengles.ds_pc_skin_shadow.disabled = true;
                 env.cpu
-                    .branch(GuestFunction::from_addr_and_thumb_flag(ENTRY, false));
+                    .branch(GuestFunction::from_addr_and_thumb_flag(entry, false));
                 env.framework_state.opengles.ds_pc_skin_shadow.scratch = scratch;
                 echo!("[DSpc-skin-shadow] accelerated destination became unreadable; disabled");
                 return true;
@@ -541,7 +568,7 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
                 restore(env);
                 env.framework_state.opengles.ds_pc_skin_shadow.disabled = true;
                 env.cpu
-                    .branch(GuestFunction::from_addr_and_thumb_flag(ENTRY, false));
+                    .branch(GuestFunction::from_addr_and_thumb_flag(entry, false));
                 env.framework_state.opengles.ds_pc_skin_shadow.scratch = scratch;
                 return true;
             }
@@ -555,19 +582,19 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
             s.capture_ns += capture_ns;
             s.candidate_ns += candidate_ns;
             s.accelerated += 1;
-            s.host_calls += 1;
-            s.until_recheck -= 1;
+            s.host_calls[slot] += 1;
+            s.until_recheck[slot] -= 1;
             s.handler_ns += start.elapsed().as_nanos();
             s.scratch = scratch;
             return true;
         }
     }
     let t = Instant::now();
-    if !original_after_push(env) {
+    if !original_after_push(env, entry) {
         restore(env);
         env.framework_state.opengles.ds_pc_skin_shadow.disabled = true;
         env.cpu
-            .branch(GuestFunction::from_addr_and_thumb_flag(ENTRY, false));
+            .branch(GuestFunction::from_addr_and_thumb_flag(entry, false));
         env.framework_state.opengles.ds_pc_skin_shadow.scratch = scratch;
         echo!("[DSpc-skin-shadow] unsupported CPU/stack; restored original");
         return true;
@@ -588,15 +615,19 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     match equal {
         Some(true) => {
             s.compared += 1;
-            s.mode_compared += 1;
-            if s.mode_compared >= 64 && s.until_recheck == 0 {
-                s.until_recheck = 256;
+            s.mode_compared[slot] += 1;
+            if s.mode_compared[slot] >= 64 && s.until_recheck[slot] == 0 {
+                s.until_recheck[slot] = 256;
             }
-            if s.accelerate && s.mode_compared == 64 {
-                echo!("[DSpc-skin-shadow] 64 live matches; host acceleration enabled with 256-call rechecks");
+            if s.accelerate && s.mode_compared[slot] == 64 {
+                echo!("[DSpc-skin-shadow] 64 live matches; host acceleration enabled with 256-call rechecks entry=0x{:x}", entry);
                 echo!(
                     "[DSpc-skin-shadow] input={} original64 matches; host eligible",
-                    if s.strided { "strided" } else { "packed" }
+                    if normal || s.strided {
+                        "strided"
+                    } else {
+                        "packed"
+                    }
                 );
             }
         }
@@ -620,7 +651,11 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
         echo!("[DSpc-skin-shadow] frame={} calls={} vertices={} compared={} mismatch={} unsupported={} capture_ns={} candidate_ns={} original_ns={} handler_ns={} accelerated={}; nested wall includes bridge/scheduling",
             frame,s.calls,s.vertices,s.compared,s.mismatch,s.unsupported,s.capture_ns,s.candidate_ns,s.original_ns,s.handler_ns,s.accelerated);
         echo!("[DSpc-skin-input] input={} mode_compared={} host_calls={} recheck_remaining={}; accelerated now counts actual host outputs only",
-            if s.strided { "strided" } else { "packed" }, s.mode_compared, s.host_calls, s.until_recheck);
+            if s.strided { "strided" } else { "packed" }, s.mode_compared[0], s.host_calls[0], s.until_recheck[0]);
+        if s.normals {
+            echo!("[DSpc-skin-normal] input=strided mode_compared={} host_calls={} recheck_remaining={}",
+                s.mode_compared[1], s.host_calls[1], s.until_recheck[1]);
+        }
     }
     s.scratch = scratch;
     if equal == Some(false) {

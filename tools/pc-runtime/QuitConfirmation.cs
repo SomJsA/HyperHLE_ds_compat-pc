@@ -36,7 +36,7 @@ namespace DeadSpaceBootstrap
 
         private QuitConfirmation()
         {
-            Text = "死亡空间移动版（IOS端高清移植） · 退出游戏";
+            Text = "DeadSpaceMobile-Restored · 退出游戏";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(560, 276);

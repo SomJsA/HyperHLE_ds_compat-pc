@@ -133,7 +133,7 @@ impl Image {
         }
     }
 
-    fn pixels_mut(&mut self) -> &mut [u8] {
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
         match self.pixels {
             PixelStore::Empty => &mut [],
             PixelStore::Vec(ref mut vec) => vec,
@@ -320,6 +320,10 @@ pub fn gamma_decode(intensity: f32) -> f32 {
 /// Decodes Imagination Technologies' PVRTC texture compression format to
 /// RGBA (8 bits per channel).
 pub fn decode_pvrtc(pvrtc_data: &[u8], is_2bit: bool, width: u32, height: u32) -> Vec<u32> {
+    #[cfg(all(windows, feature = "r8-frame-costs"))]
+    let _pvdecode = crate::ds_swap_trace::costs::start(
+        crate::ds_swap_trace::costs::Kind::PvDecode, width,
+    );
     let _scene=crate::ds_scene_diagnostics::Scope::new(crate::ds_scene_diagnostics::Kind::PvrtcDecode,pvrtc_data.len() as u64,((width as u64)<<32)|height as u64);
     // This formula is from the IMG_texture_compression_pvrtc extension spec.
     let expected_size = if is_2bit {
@@ -332,7 +336,15 @@ pub fn decode_pvrtc(pvrtc_data: &[u8], is_2bit: bool, width: u32, height: u32) -
     let rgba8_word_count = width as usize * height as usize;
     let mut rgba8_data = Vec::with_capacity(rgba8_word_count);
     unsafe {
-        let consumed_size = touchHLE_decompress_pvrtc(
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let decode = if crate::ds_pc_chapter_load::parallel_pvrtc() {
+            touchHLE_decompress_pvrtc_rows
+        } else {
+            touchHLE_decompress_pvrtc
+        };
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let decode = touchHLE_decompress_pvrtc;
+        let consumed_size = decode(
             pvrtc_data.as_ptr() as *const _,
             is_2bit,
             width,

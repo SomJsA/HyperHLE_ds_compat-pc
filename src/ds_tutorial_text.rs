@@ -1,5 +1,15 @@
 //! PC instructions use semantic actions. The window exports the same parsed
 //! assignments it uses for input, so labels also follow user remapping.
+mod localized;
+
+pub(crate) fn fallback_title(language: &str, id: &str) -> Option<&'static str> {
+    if language.starts_with("ja") {
+        localized::japanese_title(id)
+    } else {
+        None
+    }
+}
+
 fn controller_fire_instruction(toggle:bool,primary:&str,chinese:bool)->String {
     match (chinese, toggle) {
         (true, true) => format!("LT 瞄准，{primary} 切换主副模式，RT 开火。"),
@@ -20,14 +30,18 @@ fn alternate_instruction(toggle:bool,hold:bool,primary:&str,chinese:bool)->Strin
 /// Keep the catalog language for the shared zero-G card.  The old arm
 /// always rebuilt Chinese, which painted CJK squares into an English card
 /// and hard-coded L3 even though the physical gesture is LT+R3.
+fn jump_caps(key: &str) -> Vec<String> {
+    let display = if key.eq_ignore_ascii_case("CTRL") { "Ctrl" } else { key };
+    vec!["Shift".into(), "Space".into(), "V".into(), display.into(), "LT".into(), "R3".into()]
+}
 fn zero_g_instruction(original: &str, key: &str, language: &str) -> (String, Vec<String>) {
-    let key_display = if key.eq_ignore_ascii_case("CTRL") { "Ctrl".to_owned() } else { key.to_owned() };
-    let keys = vec!["Shift".into(), "Space".into(), "V".into(), key_display.clone(), "LT".into(), "R3".into()];
+    let keys = jump_caps(key);
+    let key_display = &keys[3];
     let language = language.to_ascii_lowercase();
     if language.starts_with("zh") {
-        (format!("瞄准能落脚的表面，按 Shift + Space、V 或 {}／手柄 LT + R3 进行零重力跳跃。", key_display), keys)
+        (format!("瞄准能落脚的表面，按 Shift + Space、V 或 {} 跳跃。手柄按住 LT，再按 R3 或十字键上。", key_display), keys)
     } else if language.starts_with("en") {
-        (format!("Aim at a walkable surface, then press Shift+Space, V or {}; on a gamepad hold LT and press R3 for a Zero-G jump.", key_display), keys)
+        (format!("Aim at a walkable surface. Press Shift+Space, V or {} to jump. On a gamepad, hold LT and press R3 or D-pad Up.", key_display), keys)
     } else {
         // Japanese/other catalogs may already fall back to English, so keep
         // their effective body verbatim (only correcting a literal L3) and
@@ -35,36 +49,48 @@ fn zero_g_instruction(original: &str, key: &str, language: &str) -> (String, Vec
         (original.replace("L3", "R3"), vec!["LT".into(), "R3".into()])
     }
 }
+fn compact_jump_caps(language: &str) -> bool {
+    !language.starts_with("zh") && !language.starts_with("en") && !localized::supported(language)
+}
+
 pub(crate) fn icon_keys(id: &str, language: &str) -> Vec<String> {
-    if id == "TUTORIAL_ZERO_G_JUMP_TEXT" && !language.to_ascii_lowercase().starts_with("zh")
-        && !language.to_ascii_lowercase().starts_with("en")
-    {
-        return vec!["LT".into(), "R3".into()];
-    }
-    content_for_language(id, "", language).1
+    base_content(id, "", language, false, crate::window::ds_independent_combat_enabled()).1
 }
 pub(crate) fn icon_kind_for(id: &str, index: usize, language: &str) -> &'static str {
-    if id == "TUTORIAL_ZERO_G_JUMP_TEXT"
-        && !language.to_ascii_lowercase().starts_with("zh")
-        && !language.to_ascii_lowercase().starts_with("en")
-    {
+    if id == "TUTORIAL_ZERO_G_JUMP_TEXT" && compact_jump_caps(language) {
         return "pad";
     }
     icon_kind(id, index)
 }
 
-
 pub(crate) fn content(id:&str,original:&str)->(String,Vec<String>) {
     content_for_language(id, original, &crate::ds_overlay_language::catalog().language)
 }
 
-fn content_for_language(id:&str,original:&str,language:&str)->(String,Vec<String>) {
-    let chinese = language.to_ascii_lowercase().starts_with("zh");
-    // Control text is maintained in Chinese and English. Other catalogs use
-    // the English PC instructions where we override the original touch text.
+fn content_for_language(id: &str, original: &str, language: &str) -> (String, Vec<String>) {
+    let independent_combat = crate::window::ds_independent_combat_enabled();
+    let translated = localized::supported(language);
+    let (text, caps) = base_content(id, original, language, !translated, independent_combat);
+    if translated {
+        if let Some(body) = localized::body(language, id, &caps, crate::window::ds_pad_mode_toggle(),
+            crate::window::ds_keyboard_alt_hold(), independent_combat) {
+            return (body, caps);
+        }
+        if !caps.is_empty() {
+            // An unexpected binding shape must still use PC instructions.
+            return base_content(id, original, "en", true, independent_combat);
+        }
+    }
+    (text, caps)
+}
+
+fn base_content(id: &str, original: &str, language: &str, render: bool, independent_combat: bool) -> (String, Vec<String>) {
+    let chinese = language.starts_with("zh");
+    // Resolve controller and key cap identities once for all catalogs. Avoid
+    // building unused fallback sentences when only the icons are needed.
     macro_rules! instruction {
         ($zh:literal, $en:literal $(, $arg:expr)*) => {
-            if chinese { format!($zh $(, $arg)*) } else { format!($en $(, $arg)*) }
+            if !render { String::new() } else if chinese { format!($zh $(, $arg)*) } else { format!($en $(, $arg)*) }
         };
     }
     let k=|action:&str|crate::window::ds_prompt_key(action);
@@ -78,10 +104,42 @@ fn content_for_language(id:&str,original:&str,language:&str)->(String,Vec<String
         "TUTORIAL_LOOK_TEXT" | "TUTORIAL_REMOTE_SAW_TEXT" | "TUTORIAL_CORER_BEAM_TEXT" => (instruction!("移动鼠标／手柄右摇杆控制视角或武器方向。", "Move the mouse or the right stick to look around or steer the weapon."),vec!["鼠标".into(),"右摇杆".into()]),
         "TUTORIAL_AIM_TEXT" => (instruction!("键鼠：鼠标右键举枪并瞄准电源箱，左键开火。\n手柄：{}", "Hold the right mouse button to aim at the power box, and left-click to fire.\nGamepad: {}", controller_fire_instruction(toggle,&p("primary"),chinese)),vec!["鼠标右键".into(),"鼠标左键".into(),"LT".into(),p("primary"),"RT".into()]),
         "TUTORIAL_FIRE_TEXT" | "TUTORIAL_CORER_TEXT" | "TUTORIAL_SAW_SHOT_TEXT" => (instruction!("瞄准后按鼠标左键／手柄 {} 开火。瞄准敌人的肢体，杀起来更快。", "While aiming, left-click or press {} on the gamepad to fire. Aim for enemy limbs.", fire),vec!["鼠标左键".into(),fire]),
-        "TUTORIAL_ALT_FIRE_PC_TEXT" | "TUTORIAL_ALT_FIRE_TEXT" | "TUTORIAL_TILT_BUTTON" => (alternate_instruction(toggle,crate::window::ds_keyboard_alt_hold(),&p("primary"),chinese),vec!["Space".into(),"LT".into(),p("primary"),"RT".into()]),
+        "TUTORIAL_ALT_FIRE_PC_TEXT" | "TUTORIAL_ALT_FIRE_TEXT" | "TUTORIAL_TILT_BUTTON" => (if render { alternate_instruction(toggle,crate::window::ds_keyboard_alt_hold(),&p("primary"),chinese) } else { String::new() },vec!["Space".into(),"LT".into(),p("primary"),"RT".into()]),
         "TUTORIAL_KINESIS_TEXT" => (instruction!("对准物体，按 {}／手柄 {} 使用动态牵引。瞄准后按鼠标左键／{} 发射物体。", "Aim at an object and press {} or {} on the gamepad to grab it with kinesis. Aim and left-click or press {} to throw it.", k("kinesis"),p("kinesis"),fire),vec![k("kinesis"),p("kinesis"),"鼠标左键".into(),fire]),
         "TUTORIAL_STASIS_TEXT" => (instruction!("瞄准门，按 {}／手柄 {} 发射静滞能量。", "Aim at the door and press {} or {} on the gamepad to fire stasis.", k("stasis"),p("stasis")),vec![k("stasis"),p("stasis")]),
         "TUTORIAL_RELOAD_TEXT" => (instruction!("按 {}／手柄 {} 装弹。", "Press {} or {} on the gamepad to reload.", k("reload"),p("reload")),vec![k("reload"),p("reload")]),
+        "TUTORIAL_MELEE_TEXT" if independent_combat => {
+            let open = k("interact");
+            let pad_open = p("interact");
+            let pad_open_alt = p("melee");
+            let pad_saw = p("primary");
+            (
+                instruction!(
+                    "电源箱出现互动圆环时按 {} 或手柄 {}／{}。收枪后，用鼠标左键／{} 锯击，或用鼠标中键／RT 踩踏。",
+                    "Use {} or gamepad {} / {} for the power box's interact ring. With your weapon lowered, left-click / {} to saw or middle-click / RT to stomp.",
+                    open, pad_open, pad_open_alt, pad_saw
+                ),
+                vec![open, pad_open, pad_open_alt, "鼠标左键".into(), pad_saw, "MMB".into(), "RT".into()],
+            )
+        }
+        "TUTORIAL_PLASMA_SAW_TEXT" if independent_combat => {
+            let pad_saw = p("primary");
+            (
+                instruction!(
+                    "收枪后，按鼠标左键或手柄 {} 挥动等离子锯。",
+                    "Lower your weapon and left-click or press {} on the gamepad to swing the Plasma Saw.",
+                    pad_saw
+                ),
+                vec!["鼠标左键".into(), pad_saw],
+            )
+        }
+        "TUTORIAL_STOMP_TEXT" if independent_combat => (
+            instruction!(
+                "收枪并靠近目标，按鼠标中键或手柄 RT 踩踏。",
+                "Lower your weapon and middle-click or press RT to stomp."
+            ),
+            vec!["MMB".into(), "RT".into()],
+        ),
         "TUTORIAL_MELEE_TEXT" => (instruction!("靠近电源箱，按 {}／手柄 {} 打开箱子，再按 {}／{} 挥动等离子锯。", "Approach the power box and open it with {} or gamepad {}. Then press {} or gamepad {} to swing the Plasma Saw.", k("interact"),p("interact"),k("melee"),p("melee")),vec![k("interact"),p("interact"),k("melee"),p("melee")]),
         "TUTORIAL_PLASMA_SAW_TEXT" => (instruction!("按 {}／手柄 {} 挥动等离子锯。", "Press {} or {} on the gamepad to swing the Plasma Saw.", k("melee"),p("melee")),vec![k("melee"),p("melee")]),
         "TUTORIAL_STOMP_TEXT" => (instruction!("靠近目标，按 {}／手柄 {} 踩踏。", "Approach the target and press {} or {} on the gamepad to stomp.", k("interact"),p("interact")),vec![k("interact"),p("interact")]),
@@ -101,6 +159,11 @@ fn content_for_language(id:&str,original:&str,language:&str)->(String,Vec<String
             (instruction!("靠近设施，按 {}／手柄 {} 打开界面。\n{}", "Approach the station and press {} or {} on the gamepad to use it.\n{}", k("interact"),p("interact"),hint),vec![k("interact"),p("interact")])
         },
         "TUTORIAL_WEAPON_SELECT_TEXT" => (instruction!("{} 等离子切割器 / {} 切割锯 / {} 线性枪 / {} 岩石取芯器 / {} 大脉冲。\n手柄 ↑等离子 / →切割锯 / ↓线性枪 / ←岩石；长按任一方向约450ms选大脉冲。", "{} Plasma Cutter / {} Ripper / {} Line Gun / {} Core Extractor / {} Heavy Pulse Rifle.\nD-pad: up for Plasma Cutter, right for Ripper, down for Line Gun, left for Core Extractor. Hold any direction to select the Heavy Pulse Rifle.", k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5")),vec![k("weapon1"),k("weapon2"),k("weapon3"),k("weapon4"),k("weapon5"),"十字键".into()]),
+        "TUTORIAL_ZERO_G_JUMP_TEXT" if localized::supported(language) => {
+            // The stock translations describe shaking a phone. Preserve the
+            // keyboard binding and both controller routes for each language.
+            (String::new(), jump_caps(&k("zero_gravity_jump")))
+        }
         "TUTORIAL_ZERO_G_JUMP_TEXT" => zero_g_instruction(original, &k("zero_gravity_jump"), language),
         _ => (original.to_owned(),Vec::new()),
     };(text,keys)
@@ -117,7 +180,9 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
         "TUTORIAL_FIRE_TEXT"|"TUTORIAL_CORER_TEXT"|"TUTORIAL_SAW_SHOT_TEXT"=>&["mouse","pad"],
         "TUTORIAL_ALT_FIRE_PC_TEXT"|"TUTORIAL_ALT_FIRE_TEXT"|"TUTORIAL_TILT_BUTTON"=>&["key","pad","pad","pad"],
         "TUTORIAL_KINESIS_TEXT"=>&["key","pad","mouse","pad"],
+        "TUTORIAL_MELEE_TEXT" if crate::window::ds_independent_combat_enabled()=>&["key","pad","pad","mouse","pad","key","pad"],
         "TUTORIAL_MELEE_TEXT"=>&["key","pad","key","pad"],
+        "TUTORIAL_PLASMA_SAW_TEXT" if crate::window::ds_independent_combat_enabled()=>&["mouse","pad"],
         "TUTORIAL_WEAPON_SELECT_TEXT"=>&["key","key","key","key","key","dpad"],
         "TUTORIAL_ZERO_G_JUMP_TEXT"=>&["key","key","key","key","pad","pad"],
         _=>&["key","pad"],
@@ -162,6 +227,19 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
             assert!(zh.chars().any(|c| !c.is_ascii()), "{id}: {zh}");
             assert_eq!(caps, zh_caps, "{id}");
             assert!(!caps.is_empty(), "{id}");
+            for language in ["fr-original", "de-original", "it-original", "es-original", "ja-original", "ko-original"] {
+                let (local, keys) = content_for_language(&id, "UNCHANGED", language);
+                assert!(local != "UNCHANGED" && !local.is_empty() && local != en, "{language} {id}");
+                assert_eq!(keys, caps, "{language} {id}");
+                assert_eq!(icon_keys(&id, language), caps);
+                assert!(local.chars().all(|c| !(0x4e00..=0x9fff).contains(&(c as u32))) || language == "ja-original");
+                for (index, label) in keys.iter().enumerate() {
+                    assert_eq!(icon_kind_for(&id, index, language), icon_kind_for(&id, index, "en-original"));
+                    if icon_kind(&id, index) == "pad" {
+                        assert!(local.contains(label), "{language} {id} {label} {local}");
+                    }
+                }
+            }
         }
     }
     #[test] fn zero_g_card_follows_english_catalog_and_uses_r3(){
@@ -197,8 +275,11 @@ pub(crate) fn icon_kind(id:&str,index:usize)->&'static str {
         assert!(text.contains("着地"));
         assert!(!text.contains("瞄准"));
         assert_eq!(keys,vec!["LT".to_string(),"R3".to_string()]);
-        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",0,"ja-original"),"pad");
-        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",1,"ja-original"),"pad");
+        let (localized, caps) = content_for_language("TUTORIAL_ZERO_G_JUMP_TEXT", japanese, "ja-original");
+        assert!(localized.contains("着地") && localized.contains("R3") && !localized.contains("L3"));
+        assert_eq!(caps, icon_keys("TUTORIAL_ZERO_G_JUMP_TEXT", "ja-original"));
+        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",0,"ja-original"),"key");
+        assert_eq!(icon_kind_for("TUTORIAL_ZERO_G_JUMP_TEXT",5,"ja-original"),"pad");
     }
     #[test] fn zero_g_other_language_preserves_effective_fallback_body(){
         let french="Visez une surface pour sauter en apesanteur.";

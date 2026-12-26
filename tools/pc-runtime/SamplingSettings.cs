@@ -41,24 +41,25 @@ namespace DeadSpaceBootstrap
                 followOutput = arbitraryAspect && resourceProfile != null && resourceProfile.Id == "current";
             }
         }
+        // The window uses the rotated extent. Keep the launcher summary, first
+        // launch review, diagnostic JSON and --screen-size on the same axes.
+        private void ResolveDisplayBase(string outputSize, bool followOutput, out int width, out int height)
+        {
+            width = ResourceBaseWidth;
+            height = ResourceBaseHeight;
+            if (!followOutput || String.IsNullOrEmpty(outputSize)) return;
+            string[] parts = outputSize.Split('x');
+            int outputWidth, outputHeight;
+            if (parts.Length != 2 || !Int32.TryParse(parts[0], out outputWidth) || outputWidth <= 0
+                || !Int32.TryParse(parts[1], out outputHeight) || outputHeight <= 0)
+                throw new InvalidOperationException("输出分辨率格式无效。");
+            PcRenderResolution.GuestExtentForOutput(outputWidth, outputHeight, out height, out width);
+        }
         private string ResolvedInternalSize(int scale, string outputSize, bool followOutput)
         {
-            if (followOutput && !String.IsNullOrEmpty(outputSize))
-            {
-                string[] parts = outputSize.Split('x');
-                int width, height;
-                if (parts.Length == 2 && Int32.TryParse(parts[0], out width) && Int32.TryParse(parts[1], out height) && width > 0 && height > 0)
-                {
-                    int guestWidth = 0, guestHeight = 0;
-                    PcRenderResolution.GuestExtentForOutput(width, height, out guestWidth, out guestHeight);
-                    // Preview uses the final visible landscape order: the
-                    // startup --screen-size keeps guestWidth x guestHeight
-                    // (pre-rotation), while the visible canvas is the rotated
-                    // guestHeight x guestWidth.
-                    return checked(scale * guestHeight) + " x " + checked(scale * guestWidth);
-                }
-            }
-            return ResourceRenderSize(scale);
+            int width, height;
+            ResolveDisplayBase(outputSize, followOutput, out width, out height);
+            return checked((scale * width * RenderPercent + 50) / 100) + " × " + checked((scale * height * RenderPercent + 50) / 100);
         }
         private bool LegacyIpaResolution { get { return resourceProfile != null && resourceProfile.Id != "current"; } }
         private bool IpadGuestResolution { get { return resourceProfile != null && resourceProfile.Id.StartsWith("ipad-", StringComparison.OrdinalIgnoreCase); } }
@@ -80,33 +81,31 @@ namespace DeadSpaceBootstrap
             if (output != null) return Int32.Parse(output.Split('x')[1], CultureInfo.InvariantCulture);
             throw new InvalidOperationException("未识别物理屏幕高度，请先选择输出分辨率。");
         }
-        private void BuildResolutionModeOptions(Panel page)
+        private void BuildResolutionModeOptions(Panel page, int y)
         {
-            int y = 1060;
-            var heading = new Label { Text = "分辨率模式（互斥）", AutoSize = false };
-            heading.SetBounds(30, y, 300, 24);
+            var heading = new Label { Text = "分辨率模式", AutoSize = false };
+            heading.SetBounds(30, y + 2, 154, 26);
             page.Controls.Add(heading);
-            RadioButton[] buttons = { modeNative, modeSmart, modeCustom };
-            string[] labels = { "\u539f\u5473\u5206\u8fa8\u7387\uff08\u7a33\u5b9a\uff0c\u539f\u751f\u753b\u5e45 1\u00d7\uff09", "\u667a\u80fd\u5206\u8fa8\u7387\uff08\u63a8\u8350\uff0c\u6309\u76ee\u6807\u8f93\u51fa\uff09", "\u81ea\u5b9a\u4e49\u5206\u8fa8\u7387\uff08\u624b\u52a8\u8f93\u51fa\u4e0e\u500d\u7387\uff09" };
+            RadioButton[] buttons = { modeSmart, modeNative, modeCustom };
+            string[] modes = { "smart", "native", "custom" };
+            string[] labels = { "智能（默认）", "原味 3:2", "自定义" };
             for (int i = 0; i < buttons.Length; i++)
             {
                 buttons[i].Text = labels[i];
-                buttons[i].SetBounds(30, y + 28 + i * 28, 520, 24);
-                if (i == 0) buttons[i].Checked = resolutionMode == "native";
-                if (i == 1) buttons[i].Checked = resolutionMode == "smart";
-                if (i == 2) buttons[i].Checked = resolutionMode == "custom";
+                buttons[i].SetBounds(190 + i * 164, y, 160, 26);
+                buttons[i].Checked = resolutionMode == modes[i];
                 int index = i;
                 buttons[i].CheckedChanged += delegate
                 {
                     if (!buttons[index].Checked) return;
-                    resolutionMode = index == 0 ? "native" : index == 1 ? "smart" : "custom";
+                    resolutionMode = modes[index];
                     ApplyResolutionModeUi();
                     RefreshRenderResolutionSummary();
                 };
                 page.Controls.Add(buttons[i]);
             }
             customFollowOutput.Text = "\u8ddf\u968f\u8f93\u51fa\u753b\u5e45\uff08\u771f\u753b\u5e45\uff09";
-            customFollowOutput.SetBounds(30, y + 28 + 3 * 28 + 6, 420, 24);
+            customFollowOutput.SetBounds(190, y + 30, 470, 26);
             customFollowOutput.Checked = arbitraryAspect;
             customFollowOutput.CheckedChanged += delegate
             {
@@ -115,7 +114,16 @@ namespace DeadSpaceBootstrap
             };
             page.Controls.Add(customFollowOutput);
             ApplyResolutionModeUi();
-            page.AutoScrollMinSize = new Size(page.AutoScrollMinSize.Width, Math.Max(page.AutoScrollMinSize.Height, y + 160));
+        }
+        private void RestoreResolutionModeUi()
+        {
+            // LoadSettings also runs on Undo, after the controls have been created.
+            RadioButton selected = resolutionMode == "native" ? modeNative
+                : resolutionMode == "custom" ? modeCustom : modeSmart;
+            selected.Checked = true;
+            customFollowOutput.Checked = arbitraryAspect;
+            ApplyResolutionModeUi();
+            RefreshRenderResolutionSummary();
         }
         private void ApplyResolutionModeUi()
         {
@@ -139,7 +147,6 @@ namespace DeadSpaceBootstrap
                 RefreshRenderResolutionSummary();
             };
             displayResolution.SelectedIndexChanged += delegate { RefreshRenderResolutionSummary(); };
-            BuildResolutionModeOptions(page);
             RefreshRenderResolutionSummary();
         }
         private void RefreshRenderResolutionSummary()
@@ -148,33 +155,50 @@ namespace DeadSpaceBootstrap
             try {
                 string output; int actual; bool follow;
                 ResolveResolution(out output, out actual, out follow);
-                string modeLabel = resolutionMode == "native" ? "\u539f\u5473" : resolutionMode == "smart" ? "\u667a\u80fd" : "\u81ea\u5b9a\u4e49";
-                string legacyNote = IpadGuestResolution ? "\r\niPad \u672c\u4f53\u6309\u539f\u751f 768x1024 \u57fa\u51c6\uff1b\u771f\u753b\u5e45\u4ec5\u5bf9\u539f\u7248 1.3.34 \u542f\u7528\u3002" : LegacyIpaResolution ? "\r\n\u65e7 IPA \u4fdd\u6301\u672c\u7248\u539f\u6bd4\u4f8b\uff1b\u771f\u753b\u5e45\u4ec5\u5bf9\u539f\u7248 1.3.34 \u542f\u7528\u3002" : "";
-                renderResolutionSummary.Text = "\u6a21\u5f0f\uff1a" + modeLabel + " \u00b7 \u8f93\u51fa\uff1a" + (output == null ? "\u8ddf\u968f\u5185\u90e8" : output.Replace("x", " \u00d7 "))
-                    + " \u00b7 \u5185\u90e8\uff1a" + ResolvedInternalSize(actual, output, follow) + " \u00b7 \u500d\u7387\uff1a" + actual + "x" + legacyNote;
-            } catch (InvalidOperationException error) { renderResolutionSummary.Text = error.Message; }
+                bool en = DeadSpaceUi.UiLanguage.English;
+                string modeLabel = resolutionMode == "native" ? (en ? "Original" : "原味")
+                    : resolutionMode == "smart" ? (en ? "Smart" : "智能") : (en ? "Custom" : "自定义");
+                string legacyNote = IpadGuestResolution
+                    ? (en ? "\r\niPad uses its native 768×1024 base. Full aspect requires 1.3.34." : "\r\niPad 本体按原生 768×1024 基准。真画幅仅对原版 1.3.34 启用。")
+                    : LegacyIpaResolution ? (en ? "\r\nLegacy IPAs keep their native aspect. Full aspect requires 1.3.34." : "\r\n旧 IPA 保持本版原比例。真画幅仅对原版 1.3.34 启用。") : "";
+                string display = output == null ? (en ? "Follow internal" : "跟随内部") : output.Replace("x", " × ");
+                renderResolutionSummary.Text = modeLabel + (en ? " · Output " : " · 输出 ") + display
+                    + (en ? " · Internal " : " · 内部 ") + ResolvedInternalSize(actual, output, follow)
+                    + (en ? " · Base " : " · 基础 ") + actual + "×" + legacyNote;
+            } catch (InvalidOperationException error) { renderResolutionSummary.Text = DeadSpaceUi.UiLanguage.Translate(error.Message); }
         }
-        private object RenderResolutionDiagnostic()
+        private object RenderResolutionDiagnostic(out string output, out int scale)
         {
-            int actual = SelectedRenderScale(), height;
-            try { height = RenderReferenceHeight(); }
-            catch (InvalidOperationException) { return new { mode = "manual_game_scale", reference_height = (object)null,
-                requested_internal_width = actual * PcRenderResolution.BaseWidth, requested_internal_height = actual * PcRenderResolution.BaseHeight,
-                scope = "Physical screen height unknown; explicit manual render size preserved" }; }
-            int native = AutomaticScaleForResource(height);
-            return new { mode = AutomaticRenderSelected ? "screen_even_height" : "manual_game_scale",
-                policy = LegacyIpaResolution ? "legacy IPA original guest base; 8x remains available and output stays host-controlled" : "1080p=4x,1440p=6x,2160p=8x; independent of quality and output choice",
-                game_base_width = ResourceBaseWidth, game_base_height = ResourceBaseHeight,
-                reference_height = height, screen_native_scale = native, screen_native_width = native * ResourceBaseWidth,
+            bool follow;
+            ResolveResolution(out output, out scale, out follow);
+            int width, height;
+            ResolveDisplayBase(output, follow, out width, out height);
+            int? reference = null;
+            if (resolutionMode == "smart") reference = SmartReferenceHeight(output);
+            else if (resolutionMode == "custom" && AutomaticRenderSelected) reference = RenderReferenceHeight();
+            int? native = detectedHardware.Height > 0 ? (int?)AutomaticScaleForResource(detectedHardware.Height) : null;
+            return new {
+                mode = resolutionMode, follow_output = follow && !String.IsNullOrEmpty(output),
+                policy = resolutionMode == "native" ? "original_1x" : resolutionMode == "smart" ? "target_output_height"
+                    : AutomaticRenderSelected ? "physical_height_or_explicit_output" : "manual_game_scale",
+                game_base_width = width, game_base_height = height,
+                reference_height = reference, screen_native_scale = native, screen_native_width = native * ResourceBaseWidth,
                 screen_native_height = native * ResourceBaseHeight,
-                requested_internal_width = actual * ResourceBaseWidth, requested_internal_height = actual * ResourceBaseHeight,
-                scope = "Requested landscape dimensions; backend startup/render events remain authoritative for actual allocation" };
+                base_width = checked(scale * width), base_height = checked(scale * height),
+                supersample_percent = RenderPercent,
+                requested_internal_width = checked((scale * width * RenderPercent + 50) / 100),
+                requested_internal_height = checked((scale * height * RenderPercent + 50) / 100),
+                scope = "Requested visible dimensions before host scaling. Runtime allocation is authoritative."
+            };
         }
+        private static readonly int[] RenderPercentages = {100, 125, 150, 175, 200};
+        private readonly ComboBox supersampling = new NoWheelComboBox();
+        private int RenderPercent { get { return RenderPercentages[Math.Max(0, supersampling.SelectedIndex)]; } }
         private readonly ComboBox msaaSamples = new NoWheelComboBox();
         private readonly ComboBox anisotropy = new NoWheelComboBox();
         private void BuildSamplingOptions(Control page)
         {
-            AddComboRow(page, "多重采样抗锯齿", 278, msaaSamples, new[] { "关闭", "2× MSAA", "4× MSAA", "8× MSAA" });
+            AddComboRow(page, "多重采样抗锯齿", 278, msaaSamples, new[] { "关闭", "2× MSAA", "4× MSAA" });
             AddComboRow(page, "各向异性过滤", 324, anisotropy, new[] { "1×", "4×", "8×", "16×" });
         }
         private int SelectedRenderScale()
@@ -218,25 +242,30 @@ namespace DeadSpaceBootstrap
                 "5x 手动（" + ResourceRenderSize(5) + "）",
                 "6x 高画质（" + ResourceRenderSize(6) + "）",
                 "7x 手动（" + ResourceRenderSize(7) + "）",
-                "8x 超采样（" + ResourceRenderSize(8) + "）"
+                "8x 手动（" + ResourceRenderSize(8) + "）"
             });
             if (pendingScaleId <= 0) scaleHack.SelectedIndex = 0;
             else SelectRenderScale(pendingScaleId);
         }
         private void LoadSamplingSettings(Dictionary<string,string> values)
         {
+            int pct;
+            Int32.TryParse(Get(values, "supersample", "100"), out pct);
+            supersampling.SelectedIndex = Math.Max(0, Array.IndexOf(RenderPercentages, pct));
             string samples = Get(values,"msaa","4"), aniso = Get(values,"anisotropy","4");
-            msaaSamples.SelectedIndex = samples == "8" ? 3 : samples == "4" ? 2 : samples == "2" ? 1 : 0;
+            msaaSamples.SelectedIndex = (samples == "8" || samples == "4") ? 2 : samples == "2" ? 1 : 0;
             anisotropy.SelectedIndex = aniso == "16" ? 3 : aniso == "8" ? 2 : aniso == "4" ? 1 : 0;
         }
         private void SaveSamplingSettings(List<string> lines)
         {
-            lines.Add("msaa=" + new[] { "0", "2", "4", "8" }[msaaSamples.SelectedIndex]);
+            lines.Add("supersample=" + RenderPercent.ToString(CultureInfo.InvariantCulture));
+            lines.Add("msaa=" + new[] { "0", "2", "4" }[msaaSamples.SelectedIndex]);
             lines.Add("anisotropy=" + new[] { "1", "4", "8", "16" }[anisotropy.SelectedIndex]);
         }
         private void ApplySamplingSettings()
         {
-            Environment.SetEnvironmentVariable("TOUCHHLE_DS_MSAA", new[] { "0", "2", "4", "8" }[msaaSamples.SelectedIndex]);
+            Environment.SetEnvironmentVariable("TOUCHHLE_DS_SUPERSAMPLE", RenderPercent.ToString(CultureInfo.InvariantCulture));
+            Environment.SetEnvironmentVariable("TOUCHHLE_DS_MSAA", new[] { "0", "2", "4" }[msaaSamples.SelectedIndex]);
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_ANISO", new[] { "1", "4", "8", "16" }[anisotropy.SelectedIndex]);
         }
     }

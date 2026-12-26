@@ -15,6 +15,20 @@ internal static class ResourceProfilesTest
         foreach (string name in new[] { "Payload/Test.app/Info.plist", "Payload/Test.app/Dead Space", "Payload/Test.app/published/test" })
             using (var writer = new StreamWriter(zip.CreateEntry(name).Open())) writer.Write(text);
     }
+    private static void VerifyLanguagePolicy(IpaProfile profile)
+    {
+        foreach (var language in profile.Languages) {
+            string locale = language.PreferredLanguages.Split(',')[0];
+            Check(IpaProfiles.ResolveLanguage(profile, "auto", locale).Directory == language.Directory, "Auto " + locale);
+            Check(IpaProfiles.ResolveLanguage(profile, language.Id, "en-US").Directory == language.Directory, "Preserve " + language.Id);
+        }
+        Check(IpaProfiles.ResolveLanguage(profile, "auto", "pt-BR").Directory == "ENG_US", "Unsupported locale falls back to English");
+        Check(IpaProfiles.ResolveLanguage(profile, "invalid", "zh_Hant").Directory == "CHS_CN", "Invalid selection follows system");
+        Check(IpaProfiles.ResolveLanguage(profile, "en-original", "zh-CN").Directory == "ENG_US", "Explicit English overrides Windows");
+        Check(IpaProfiles.NormalizeLanguage(profile, "auto", true) == "auto", "Auto persists as a policy");
+        Check(IpaProfiles.NormalizeLanguage(profile, "invalid", true) == "auto", "Unknown setting defaults to auto");
+        Check(IpaProfiles.ResolveLanguage(new IpaProfile(), "auto", "en-US") == null, "No fabricated bank for unknown IPA");
+    }
     internal static int Main(string[] args)
     {
         try {
@@ -27,6 +41,7 @@ internal static class ResourceProfilesTest
                 Check(p.Lighting == (i == 0 || i == 3), "Lighting capability");
                 Check(p.HdText && p.Textures == (i == 3), "HD text / texture components");
                 Check(p.Languages.Count == 8, "IPA embedded language banks " + ids[i]);
+                VerifyLanguagePolicy(p);
                 Check(DeadSpaceResources.IpaProfiles.FindLanguage(p, "zh-tieba") != null && DeadSpaceResources.IpaProfiles.FindLanguage(p, "en-original") != null, "Chinese / English language choices");
                 Check(DeadSpaceResources.IpaProfiles.FindLanguage(p, "zh-tieba").HdOverlay && DeadSpaceResources.IpaProfiles.FindLanguage(p, "ja-original").HdOverlay && DeadSpaceResources.IpaProfiles.FindLanguage(p, "de-original").HdOverlay && !DeadSpaceResources.IpaProfiles.FindLanguage(p, "ja-original").Complete && DeadSpaceResources.IpaProfiles.EffectiveLanguage(p, "ja-original").Id == "en-original" && DeadSpaceResources.IpaProfiles.FindLanguage(p, "fr-original").PreferredLanguages == "fr-FR,fr", "multilingual HD overlay, incomplete Japanese fallback and locale mapping");
                 Check(p.Describe(true).Contains("1.3.34") && p.Describe(false).Contains("issue"), "Bilingual recommendation / issues");
@@ -41,6 +56,7 @@ internal static class ResourceProfilesTest
                     Check(p.BundleIdentifier == "com.ea.deadspace.ipad.bv", "Sandbox bundle for " + extraIds[i]);
                     Check(p.Lighting && p.HdText && !p.Textures, "New iPad capability " + extraIds[i]);
                     Check(p.Languages.Count == 8, "New iPad language banks " + extraIds[i]);
+                    VerifyLanguagePolicy(p);
                     Check(p.Describe(true).Contains("1.3.34") && p.Describe(false).Contains("旧版"), "New iPad bilingual compatibility disclosure");
                 }
             }

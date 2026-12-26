@@ -14,8 +14,15 @@ pub enum Command {
     NativeStick(f32, f32),
     NativeLook(f32, f32),
     Ui(String),
+    PauseTest(String),
+    Pause,
+    Resume(String),
+    UiLater(String, u32),
+    PadLater(String, bool, u32),
+    MouseLater { x: f32, y: f32, click: bool, frames: u32 },
     DirectionKey { slot: usize, down: bool },
     TestPadButton(String,bool),
+    TestPadEvent(String,bool),
     TestPadAxis(String,i16),
     TestMouse { x: f32, y: f32, click: bool },
     TestQteState(u32, u32),
@@ -30,7 +37,9 @@ pub enum Command {
     PerfGpuCopy(bool),
     PerfTextOverlay(bool),
     PerfReadbackFinish(bool),
-    PerfFpsLimit(u8),
+    #[cfg(target_os = "windows")]
+    FrameDump,
+    PerfFpsLimit(u16),
     PerfTextureSync(String),
     PerfSkinHost(bool),
     PerfSkinInput(bool),
@@ -68,6 +77,10 @@ impl Inbox {
             "pad" if args.len()==2 && ["down","up"].contains(&args[1]) => {
                 if !["A","B","X","Y","LB","RB","START","BACK","LS","RS","UP","RIGHT","DOWN","LEFT"].contains(&args[0]) {return Err("unsupported test pad button".into());}
                 Command::TestPadButton(args[0].into(),args[1]=="down")
+            }
+            "pad-event" if args.len()==2 && ["down","up"].contains(&args[1]) => {
+                if !["A","B","X","Y","LB","RB","START","BACK","LS","RS","UP","RIGHT","DOWN","LEFT"].contains(&args[0]) {return Err("unsupported test pad button".into());}
+                Command::TestPadEvent(args[0].into(),args[1]=="down")
             }
             "pad-axis" if args.len()==2 && ["LX","LY","RX","RY","LT","RT"].contains(&args[0]) => {
                 let value=args[1].parse::<i16>().map_err(|_|"invalid test pad axis")?;
@@ -143,9 +156,41 @@ impl Inbox {
             "aim" if args == ["on"] => Command::Aim(true),
             "aim" if args == ["off"] => Command::Aim(false),
             "ui" if args.len() == 1
-                && ["up", "down", "left", "right", "confirm", "cancel", "delete"].contains(&args[0]) =>
+                && ["up", "down", "left", "right", "confirm", "cancel", "delete", "esc"].contains(&args[0]) =>
             {
                 Command::Ui(args[0].into())
+            }
+            "pause" if args.is_empty() => Command::Pause,
+            "resume" if args.len() == 1 && ["b", "esc"].contains(&args[0]) => {
+                Command::Resume(args[0].into())
+            }
+            "pause-test" if args.len() == 1 && ["esc", "b", "mouse"].contains(&args[0]) => {
+                Command::PauseTest(args[0].into())
+            }
+            "ui-later" if args.len() == 2
+                && ["up", "down", "left", "right", "confirm", "cancel", "delete", "esc"].contains(&args[0]) =>
+            {
+                let frames = args[1].parse::<u32>().map_err(|_| "invalid delay")?;
+                if !(1..=3600).contains(&frames) { return Err("delay outside 1..=3600".into()); }
+                Command::UiLater(args[0].into(), frames)
+            }
+            "pad-later" if args.len() == 3
+                && ["A","B","X","Y","LB","RB","START","BACK","LS","RS","UP","RIGHT","DOWN","LEFT"].contains(&args[0])
+                && ["down","up"].contains(&args[1]) =>
+            {
+                let frames = args[2].parse::<u32>().map_err(|_| "invalid delay")?;
+                if !(1..=3600).contains(&frames) { return Err("delay outside 1..=3600".into()); }
+                Command::PadLater(args[0].into(), args[1] == "down", frames)
+            }
+            "mouse-later" if args.len() == 4 && (args[0] == "click" || args[0] == "move") => {
+                let x = args[1].parse::<f32>().map_err(|_| "invalid coordinate")?;
+                let y = args[2].parse::<f32>().map_err(|_| "invalid coordinate")?;
+                let frames = args[3].parse::<u32>().map_err(|_| "invalid delay")?;
+                if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                    return Err("coordinate outside normalized surface".into());
+                }
+                if !(1..=3600).contains(&frames) { return Err("delay outside 1..=3600".into()); }
+                Command::MouseLater { x, y, click: args[0] == "click", frames }
             }
             "fire" if args == ["primary"] => Command::Fire(1),
             "fire" if args == ["secondary"] => Command::Fire(2),
@@ -166,9 +211,13 @@ impl Inbox {
             "perf" if args == ["readback-finish", "on"] => Command::PerfReadbackFinish(true),
             "perf" if args == ["readback-finish", "off"] => Command::PerfReadbackFinish(false),
             "perf" if args == ["fps-limit", "off"] => Command::PerfFpsLimit(0),
-            "perf" if args == ["fps-limit", "30"] => Command::PerfFpsLimit(30),
-            "perf" if args == ["fps-limit", "60"] => Command::PerfFpsLimit(60),
-            "perf" if args == ["fps-limit", "70"] => Command::PerfFpsLimit(70),
+            #[cfg(target_os = "windows")]
+            "frame-dump" if args.is_empty() => Command::FrameDump,
+            "perf" if args.len() == 2 && args[0] == "fps-limit"
+                && ["30","60","70","120","144","165","240","360","480","540"].contains(&args[1]) =>
+            {
+                Command::PerfFpsLimit(args[1].parse().map_err(|_| "invalid FPS limit")?)
+            }
             "perf" if args.len() == 2
                 && args[0] == "tex-sync"
                 && ["finish", "flush", "off"].contains(&args[1]) =>
@@ -286,6 +335,24 @@ mod tests {
         );
     }
     #[test]
+    fn delayed_control_is_bounded_and_parses_real_input() {
+        let mut i=Inbox::default();
+        assert_eq!(i.accept("1 ui-later esc 100").unwrap(),Some((1,Command::UiLater("esc".into(),100))));
+        assert_eq!(i.accept("2 pad-later B down 100").unwrap(),Some((2,Command::PadLater("B".into(),true,100))));
+        assert_eq!(i.accept("3 mouse-later click 0.5 0.5 100").unwrap(),
+            Some((3,Command::MouseLater{x:0.5,y:0.5,click:true,frames:100})));
+        assert!(i.accept("4 ui-later esc 0").is_err());
+        assert!(i.accept("5 ui-later esc 3601").is_err());
+        assert!(i.accept("6 mouse-later click 1.5 0.5 100").is_err());
+        assert!(i.accept("7 pad-later B side 100").is_err());
+        assert_eq!(i.accept("8 pause-test b").unwrap(),Some((8,Command::PauseTest("b".into()))));
+        assert!(i.accept("9 pause-test x").is_err());
+        assert_eq!(i.accept("10 pause").unwrap(),Some((10,Command::Pause)));
+        assert_eq!(i.accept("11 resume b").unwrap(),Some((11,Command::Resume("b".into()))));
+        assert_eq!(i.accept("12 resume esc").unwrap(),Some((12,Command::Resume("esc".into()))));
+        assert!(i.accept("13 resume x").is_err());
+    }
+    #[test]
     fn native_diagnostics_are_finite_bounded_and_atomic() {
         let mut i=Inbox::default();
         for text in ["1 stick 2 0","1 stick NaN 0","1 look inf 0","1 look 1025 0","1 look 0 0\n2 aim toggle"] {assert!(i.accept(text).is_err());}
@@ -310,6 +377,14 @@ mod tests {
         assert!(i.accept("19 perf fps-limit -1").is_err());
         assert!(i.accept("20 perf fps-limit nan").is_err());
         assert_eq!(i.accept("21 perf fps-limit 70").unwrap(),Some((21,Command::PerfFpsLimit(70))));
+        for (n, rate) in [120, 144, 165, 240, 360, 480, 540].into_iter().enumerate() {
+            let seq = 22 + n as u64;
+            assert_eq!(i.accept(&format!("{seq} perf fps-limit {rate}")).unwrap(), Some((seq, Command::PerfFpsLimit(rate))));
+        }
+        assert!(i.accept("30 perf fps-limit 255").is_err());
+        assert!(i.accept("31 perf fps-limit 65535").is_err());
+        #[cfg(target_os = "windows")]
+        assert_eq!(i.accept("32 frame-dump").unwrap(), Some((32,Command::FrameDump)));
     }
 
     #[test]

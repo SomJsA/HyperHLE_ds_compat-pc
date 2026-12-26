@@ -21,6 +21,7 @@ namespace DeadSpaceInstaller
         private readonly CheckBox startMenuShortcut = new CheckBox();
         private readonly CheckBox launchAfter = new CheckBox();
         private readonly CheckBox hdChinesePack = new CheckBox();
+        private bool overlaySpecified;
         private readonly ComboBox hdTextLanguage = new ComboBox();
         private readonly Label hdTextLanguageLabel = new Label();
         private readonly Button languageInfo = new Button();
@@ -51,7 +52,7 @@ namespace DeadSpaceInstaller
             AutoScaleMode = AutoScaleMode.None;
             SuspendLayout();
             Font = new Font("Microsoft YaHei UI", 9.5f);
-            Text = I("死亡空间移动版（IOS端高清移植） · 安装与更新");
+            Text = I("DeadSpaceMobile-Restored · 安装与更新");
             Icon = Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location);
             // Keep the primary install flow on one screen. The previous
             // 860x790 window pushed the resource and shortcut choices below
@@ -70,14 +71,14 @@ namespace DeadSpaceInstaller
             Controls.Add(shell);
             var headerRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, MinimumSize = new Size(0,100), ColumnCount = 2, BackColor = BackColor, ForeColor = ForeColor };
             headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var header = new Label { Text = "DEAD SPACE MOBILE", AutoSize = true, Font = new Font("Segoe UI",20,FontStyle.Bold), ForeColor = Color.FromArgb(98,218,232), Margin = new Padding(0,0,18,12) };
+            var header = new Label { Text = "DeadSpaceMobile-Restored", AutoSize = true, Font = new Font("Segoe UI",20,FontStyle.Bold), ForeColor = Color.FromArgb(98,218,232), Margin = new Padding(0,0,18,12) };
             headerRow.Controls.Add(header,0,0);
             var languageRow = Flow(); languageRow.Dock = DockStyle.None; languageRow.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             languageRow.FlowDirection = FlowDirection.TopDown; languageRow.WrapContents = false;
             languageRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             languageRow.Controls.Add(new Label { Text = "界面语言 / UI language", AutoSize = true, Margin = new Padding(0,8,8,0) });
             languageToggle.Tag = "ui-language-toggle"; languageToggle.AutoSize = true; languageToggle.MinimumSize = new Size(90,32); languageToggle.FlatStyle = FlatStyle.Flat;
-            languageToggle.Click += delegate { DeadSpaceUi.UiLanguage.Toggle(); ApplyUiLanguage(); };
+            languageToggle.Click += delegate { DeadSpaceUi.UiLanguage.ShowLanguageMenu(languageToggle, ApplyUiLanguage); };
             languageRow.Controls.Add(languageToggle); headerRow.Controls.Add(languageRow,1,0); shell.Controls.Add(headerRow,0,0);
             sections.Dock = DockStyle.Fill; sections.BackColor = BackColor; sections.ForeColor = ForeColor;
             var about = new TabPage(I("00 关于")) { UseVisualStyleBackColor = false, BackColor = BackColor, ForeColor = ForeColor }; about.Controls.Add(aboutPanel); sections.TabPages.Add(about);
@@ -96,7 +97,7 @@ namespace DeadSpaceInstaller
             PathRow(content, I("程序位置"), programRoot, delegate { BrowseFolder(programRoot); });
             PathRow(content, I("游戏资源位置"), gameDataRoot, delegate { BrowseFolder(gameDataRoot); });
             Note(content, I("配置与三槽存档保存在文档目录；程序更新保留已有游戏资源和进度。"), false);
-            PathRow(content, I("资源来源 · marker / IPA"), resourcePath, BrowseResource);
+            PathRow(content, I("资源来源 · marker / IPA / APK"), resourcePath, BrowseResource);
             sourceHint.AutoSize = true; sourceHint.Dock = DockStyle.Fill; sourceHint.Margin = new Padding(0, 0, 0, 8);
             content.Controls.Add(sourceHint);
             profileInfo.AutoSize = true; profileInfo.FlatStyle = FlatStyle.Flat;
@@ -108,7 +109,12 @@ namespace DeadSpaceInstaller
             Note(content, I("语言组件 / Language mode"), true);
             var languageChoices = Flow();
             hdChinesePack.Text = I("高清文字组件（对话字幕 + 章节头）");
-            hdChinesePack.Checked = true;
+            var existing = new InstallOptions();
+            try { InstallerEngine.PreserveLanguageOptions(existing, InstallerEngine.UserLauncherIni()); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            hdChinesePack.Checked = existing.InstallHdChinese;
+            hdChinesePack.Click += delegate { overlaySpecified = true; };
             hdChinesePack.AutoSize = true;
             hdChinesePack.Font = new Font(Font, FontStyle.Bold);
             hdChinesePack.ForeColor = Color.FromArgb(98, 218, 232);
@@ -116,7 +122,7 @@ namespace DeadSpaceInstaller
             hdChinesePack.Padding = new Padding(8, 5, 8, 5);
             hdChinesePack.Margin = new Padding(0, 4, 14, 4);
             hdChinesePack.CheckedChanged += delegate { UpdateInstallLanguageVisibility(); };
-            hdTextLanguageLabel.Text = I("高清语言：");
+            hdTextLanguageLabel.Text = I("游戏语言：");
             hdTextLanguageLabel.AutoSize = true;
             hdTextLanguageLabel.Margin = new Padding(0, 9, 5, 4);
             hdTextLanguage.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -133,7 +139,7 @@ namespace DeadSpaceInstaller
             languageChoices.Controls.Add(hdTextLanguage);
             languageChoices.Controls.Add(languageInfo);
             content.Controls.Add(languageChoices);
-            Note(content, I("关闭后回归原生语言行为；勾选后可选择 IPA 内置语言，启动时会使用对应语言环境。"), false);
+            Note(content, I("游戏语言默认跟随启动器或 Windows，可在启动器中单独选择。关闭高清文字仍保留游戏语言。"), false);
 
             Note(content, I("高清纹理 · 可多选"), true);
             var choices = Flow();
@@ -203,8 +209,9 @@ namespace DeadSpaceInstaller
                 if (e.Error != null) { details.AppendText(Environment.NewLine + I("失败：") + e.Error.Message); install.Text = I("重试安装"); return; }
                 details.AppendText(Environment.NewLine + (DeadSpaceUi.UiLanguage.English ? "Completed. You can open DeadSpace Launcher.exe." : I("已完成，可打开 DeadSpace Launcher.exe。")) + Environment.NewLine + (DeadSpaceUi.UiLanguage.English ? "Program: " : I("程序：")) + activeOptions.ProgramRoot + Environment.NewLine + (DeadSpaceUi.UiLanguage.English ? "Game data: " : I("资源：")) + activeOptions.GameDataRoot);
                 install.Text = I("更新 / 更改安装");
+                string welcome = DeadSpaceResources.GameSource.Welcome(activeOptions.ImportedFrom, DeadSpaceUi.UiLanguage.English);
                 MessageBox.Show(this,
-                    DeadSpaceUi.UiLanguage.English ? "Installation completed. You can now open DeadSpace Launcher.exe." : I("安装完成。现在可以打开 DeadSpace Launcher.exe。"),
+                    welcome ?? (DeadSpaceUi.UiLanguage.English ? "Installation completed. You can now open DeadSpace Launcher.exe." : I("安装完成。现在可以打开 DeadSpace Launcher.exe。")),
                     DeadSpaceUi.UiLanguage.English ? "Installation complete" : I("安装完成"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 if (activeOptions.LaunchAfterInstall) InstallerEngine.Launch(activeOptions.ProgramRoot);
@@ -262,15 +269,15 @@ namespace DeadSpaceInstaller
             row.Controls.Add(field, 0, 0); row.Controls.Add(button, 1, 0); parent.Controls.Add(row);
         }
         private void BrowseFolder(TextBox target) { using (var dialog = new FolderBrowserDialog()) { if (Directory.Exists(target.Text)) dialog.SelectedPath = target.Text; if (dialog.ShowDialog(this) == DialogResult.OK) target.Text = dialog.SelectedPath; } }
-        private void BrowseResource(object sender, EventArgs e) { using (var dialog = new OpenFileDialog { Title = I("选择游戏资源"), Filter = I("游戏资源 (*.marker;*.ipa)|*.marker;*.ipa|所有文件 (*.*)|*.*") }) { if (dialog.ShowDialog(this) == DialogResult.OK) resourcePath.Text = dialog.FileName; } }
+        private void BrowseResource(object sender, EventArgs e) { using (var dialog = new OpenFileDialog { Title = I("选择游戏资源"), Filter = I("游戏资源 (*.marker;*.ipa;*.apk)|*.marker;*.ipa;*.apk|所有文件 (*.*)|*.*") }) { if (dialog.ShowDialog(this) == DialogResult.OK) resourcePath.Text = dialog.FileName; } }
         private string Selection() { var selected = new List<string>(); for (int i = 0; i < tiers.Length; i++) if (tiers[i].Enabled && tiers[i].Checked && (!markerSource || resourceBytes.ContainsKey((2 + i * 2).ToString()))) selected.Add((2 + i * 2).ToString()); return selected.Count == 0 ? "none" : String.Join(",", selected); }
         private void InspectSource() {
             resourceBytes.Clear(); markerSource = false;
             string path = resourcePath.Text.Trim();
             try {
-                if (path.Length == 0) sourceHint.Text = I("已有资源时可留空，仅更新程序。首次安装请选择 marker 或 IPA。");
+                if (path.Length == 0) sourceHint.Text = I("已有资源时可留空，仅更新程序。首次安装请选择 marker、IPA 或 APK。");
                 else if (!File.Exists(path)) sourceHint.Text = I("找不到此资源文件，请检查路径。");
-                else if (Path.GetExtension(path).Equals(".ipa", StringComparison.OrdinalIgnoreCase)) { resourceBytes["ipa"] = new FileInfo(path).Length; sourceHint.Text = I("IPA 安装原版资源和程序内置高清文字组件；外置高清纹理包仍需匹配 marker。"); }
+                else if (!DeadSpaceResources.GameSource.IsMarker(path)) { sourceHint.Text = I("可选择原版 IPA 或本项目带数据的 IPA / APK。仅导入原版游戏，高清纹理请另选匹配的 marker。"); }
                 else {
                     using (var archive = ZipFile.OpenRead(path)) {
                         var entry = archive.GetEntry("vandal.json"); if (entry == null) throw new InvalidDataException(I("缺少 vandal.json"));
@@ -290,6 +297,7 @@ namespace DeadSpaceInstaller
                         sourceProfile = DeadSpaceResources.IpaProfiles.Inspect(path);
                         inspectedSource = info.FullName; inspectedLength = info.Length; inspectedWriteTime = info.LastWriteTimeUtc.Ticks;
                     }
+                    if (!markerSource) resourceBytes["ipa"] = sourceProfile.OriginalBytes;
                     string[] summary = sourceProfile.Describe(DeadSpaceUi.UiLanguage.English).Split(new[] { "\r\n" }, StringSplitOptions.None);
                     sourceHint.Text += "\r\n" + String.Join("\r\n", summary, 0, Math.Min(4, summary.Length));
                     if (sourceProfile.Id != "current") sourceHint.Text += "\r\n" + (DeadSpaceUi.UiLanguage.English ? "Developer recommendation: 1.3.34. Other IPA reports are welcome on Community issues." : "开发者推荐 1.3.34；欢迎携带其他 IPA 的版本 / 指纹来 Community 提 issue。");
@@ -326,27 +334,20 @@ namespace DeadSpaceInstaller
         }
         private string SelectedInstallLanguageId()
         {
-            if (!hdChinesePack.Checked) return "native";
-            // Keep installation deterministic; language selection is presented
-            // by the launcher at first start and does not require reinstalling.
-            return "zh-tieba";
+            // The full bank selector lives in the launcher. Store the policy,
+            // not the resolved bank or the current shell display language.
+            return "auto";
         }
         private void PopulateInstallLanguages()
         {
-            string previous = hdTextLanguage.SelectedIndex >= 0 && sourceProfile != null && hdTextLanguage.SelectedIndex < sourceProfile.Languages.Count
-                ? sourceProfile.Languages[hdTextLanguage.SelectedIndex].Id : "zh-tieba";
             hdTextLanguage.Items.Clear();
             hdTextLanguage.SelectedIndex = -1;
             if (sourceProfile != null && sourceProfile.HdText)
             {
                 foreach (DeadSpaceResources.IpaLanguage language in sourceProfile.Languages)
                     hdTextLanguage.Items.Add(language.Display(DeadSpaceUi.UiLanguage.English));
-                int selected = -1;
-                for (int i = 0; i < sourceProfile.Languages.Count; i++)
-                    if (String.Equals(sourceProfile.Languages[i].Id, previous, StringComparison.OrdinalIgnoreCase)) { selected = i; break; }
-                if (selected < 0) for (int i = 0; i < sourceProfile.Languages.Count; i++)
-                    if (sourceProfile.Languages[i].HdOverlay) { selected = i; break; }
-                if (selected >= 0) hdTextLanguage.SelectedIndex = selected;
+                var automatic = DeadSpaceResources.IpaProfiles.ResolveLanguage(sourceProfile, "auto", DeadSpaceUi.UiLanguage.AutomaticGameLanguage);
+                if (automatic != null) hdTextLanguage.SelectedIndex = sourceProfile.Languages.IndexOf(automatic);
             }
             UpdateInstallLanguageVisibility();
         }
@@ -368,7 +369,7 @@ namespace DeadSpaceInstaller
         }
         private void BeginInstall() {
             if (busy) return;
-            activeOptions = new InstallOptions { ProgramRoot = programRoot.Text.Trim(), GameDataRoot = gameDataRoot.Text.Trim(), ResourcePath = resourcePath.Text.Trim(), Tier = Selection(), CreateShortcut = startMenuShortcut.Checked, CreateDesktopShortcut = desktopShortcut.Checked, RegisterInstallation = true, LaunchAfterInstall = launchAfter.Checked, InstallHdChinese = hdChinesePack.Checked, HdTextLanguage = SelectedInstallLanguageId() };
+            activeOptions = new InstallOptions { ProgramRoot = programRoot.Text.Trim(), GameDataRoot = gameDataRoot.Text.Trim(), ResourcePath = resourcePath.Text.Trim(), Tier = Selection(), CreateShortcut = startMenuShortcut.Checked, CreateDesktopShortcut = desktopShortcut.Checked, RegisterInstallation = true, LaunchAfterInstall = launchAfter.Checked, InstallHdChinese = hdChinesePack.Checked, OverlaySpecified = overlaySpecified, HdTextLanguage = SelectedInstallLanguageId() };
             busy = true; sections.Enabled = false; languageToggle.Enabled = false; settings.Enabled = false; install.Enabled = false; Cursor = Cursors.WaitCursor;
             progressBar.Style = ProgressBarStyle.Marquee; details.AppendText(Environment.NewLine + I("开始安装…"));
             worker.RunWorkerAsync(activeOptions);
@@ -387,10 +388,10 @@ namespace DeadSpaceInstaller
                 var hd = new Label { Text = DeadSpaceUi.UiLanguage.English ? "HD text component" : I("高清文字组件"), AutoSize = true, Font = new Font(dialog.Font, FontStyle.Bold), ForeColor = Color.FromArgb(98, 218, 232), Margin = new Padding(0, 0, 0, 8) };
                 var native = new Label { Text = DeadSpaceUi.UiLanguage.English ? "Native behavior" : I("原生行为"), AutoSize = true, Font = new Font(dialog.Font, FontStyle.Bold), ForeColor = Color.FromArgb(221, 232, 237), Margin = new Padding(12, 0, 0, 8) };
                 shell.Controls.Add(hd, 0, 1); shell.Controls.Add(native, 1, 1);
-                var hdBody = new Label { Text = DeadSpaceUi.UiLanguage.English ? "Chapter 01\r\nHonorable Intentions\r\n\"Watch the locator. It knows this place better than anyone.\"\r\n\r\nThe installer enables the HD text component with the default Chinese layer. Choose another embedded language later in the launcher." : "第 01 章\r\n当初善意\r\n“注意你的定位器。它比任何人都了解这个地方。”\r\n\r\n安装器默认启用中文高清文字组件；其他内置语言请在启动器中选择。", Dock = DockStyle.Fill, AutoSize = false, Padding = new Padding(12), BackColor = Color.FromArgb(20, 53, 64), ForeColor = ForeColor, Margin = new Padding(0, 0, 12, 12) };
-                    var nativeBody = new Label { Text = DeadSpaceUi.UiLanguage.English ? "Chapter 01 / original game text\r\n\r\nDisabling the component restores the game's native language selection. Enabled choices use the selected IPA bank and a multilingual HD overlay." : "Chapter 01 / 使用游戏原生文字\r\n\r\n关闭组件会回归游戏原生语言选择；启用后使用所选 IPA 语言表和多语言高清叠加层。", Dock = DockStyle.Fill, AutoSize = false, Padding = new Padding(12), BackColor = Color.FromArgb(19, 30, 40), ForeColor = ForeColor, Margin = new Padding(0, 0, 0, 12) };
+                var hdBody = new Label { Text = DeadSpaceUi.UiLanguage.English ? "Chapter 01\r\nHonorable Intentions\r\n\"Watch the locator. It knows this place better than anyone.\"\r\n\r\nHD text follows the game language. Auto uses the launcher choice or your Windows display language." : "第 01 章\r\n当初善意\r\n“注意你的定位器。它比任何人都了解这个地方。”\r\n\r\n高清文字跟随游戏语言。默认使用启动器所选语言或 Windows 显示语言。", Dock = DockStyle.Fill, AutoSize = false, Padding = new Padding(12), BackColor = Color.FromArgb(20, 53, 64), ForeColor = ForeColor, Margin = new Padding(0, 0, 12, 12) };
+                    var nativeBody = new Label { Text = DeadSpaceUi.UiLanguage.English ? "Chapter 01 / original game text\r\n\r\nWith HD text off, the game still uses the language selected in the launcher." : "Chapter 01 / 使用游戏原生文字\r\n\r\n关闭高清文字后，游戏仍使用启动器中所选的语言。", Dock = DockStyle.Fill, AutoSize = false, Padding = new Padding(12), BackColor = Color.FromArgb(19, 30, 40), ForeColor = ForeColor, Margin = new Padding(0, 0, 0, 12) };
                 shell.Controls.Add(hdBody, 0, 2); shell.Controls.Add(nativeBody, 1, 2);
-                var note = new Label { Text = DeadSpaceUi.UiLanguage.English ? "The language list is intentionally hidden during installation. Change it at first launch; submit additional HD translation components through GitHub Issues." : "安装阶段刻意隐藏语言列表；首次启动时再选择。欢迎通过 GitHub issue 投稿其他语言的高清翻译组件。", AutoSize = true, ForeColor = Color.FromArgb(142, 163, 176), Margin = new Padding(0, 6, 0, 10) };
+                var note = new Label { Text = DeadSpaceUi.UiLanguage.English ? "Change the game language in the launcher, or choose Auto to follow its language again." : "可在启动器中单独选择游戏语言，选回自动即可重新跟随启动器。", AutoSize = true, ForeColor = Color.FromArgb(142, 163, 176), Margin = new Padding(0, 6, 0, 10) };
                 shell.Controls.Add(note, 0, 3); shell.SetColumnSpan(note, 2);
                 var closeInfo = new Button { Text = DeadSpaceUi.UiLanguage.English ? "Close" : I("关闭"), AutoSize = true, DialogResult = DialogResult.OK, Anchor = AnchorStyles.Right, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 0, 0, 0) };
                 shell.Controls.Add(closeInfo, 1, 4); shell.SetColumnSpan(closeInfo, 1);

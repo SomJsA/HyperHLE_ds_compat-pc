@@ -14,14 +14,14 @@ namespace DeadSpaceUi
             {"00 关于", "00 About"}, {"自动（主屏分辨率）", "Automatic"}, {"已启动", "Running"},
             {"高级光影（默认开启）", "Advanced lighting (on by default)"},
             {"高清文字组件（章节 / 任务 / 字幕）", "HD text component (chapters / objectives / subtitles)"},
-            {"高清语言：", "HD language: "},
+            {"游戏语言：", "Game language: "},
             {"快行动，破坏者！\r\n让我们把泰坦空间站烧成灰！", "Wake the fuck up, Vandal !\r\nWe Have a Titan Station to Burn !"},
-            {"死亡空间移动版（IOS端高清移植） · 启动器", "DEAD SPACE MOBILE · Launcher"},
-            {"死亡空间移动版（IOS端高清移植） · 安装与更新", "DEAD SPACE MOBILE · Install & Update"},
+            {"DeadSpaceMobile-Restored · 启动器", "DeadSpaceMobile-Restored · Launcher"},
+            {"DeadSpaceMobile-Restored · 安装与更新", "DeadSpaceMobile-Restored · Install & Update"},
             {"iOS 移植 / PC", "iOS PORT / PC"}, {"IOS 移植  /  PC", "iOS PORT / PC"},
             {"安装程序与游戏资源", "Installer and Game Resources"},
             {"程序位置", "Program Location"}, {"游戏资源位置", "Game Data Location"},
-            {"资源来源 · marker / IPA", "Resource Source · marker / IPA"},
+            {"资源来源 · marker / IPA / APK", "Resource Source · marker / IPA / APK"},
             {"高清纹理 · 可多选", "HD Textures · Multi-select"}, {"快捷方式与启动", "Shortcuts and Launch"},
             {"桌面快捷方式", "Desktop Shortcut"}, {"开始菜单", "Start Menu"}, {"完成后启动", "Launch when complete"},
             {"开始安装", "Install"}, {"更新 / 更改安装", "Update / Change"}, {"退出", "Exit"}, {"关闭", "Close"}, {"重试安装", "Retry"},
@@ -32,16 +32,16 @@ namespace DeadSpaceUi
             {"01 画质与显示", "01 Graphics"}, {"02 鼠标与操作", "02 Mouse"},
             {"03 键盘绑定", "03 Keyboard"}, {"04 手柄与摇杆", "04 Gamepad"},
             {"05 游戏与存档位置", "05 Game & Saves"}, {"06 调试", "06 Debug"},
-{ "\u5206\u8fa8\u7387\u6a21\u5f0f\uff08\u4e92\u65a5\uff09", "Resolution mode (exclusive)" },
-    { "\u539f\u5473\u5206\u8fa8\u7387\uff08\u7a33\u5b9a\uff0c\u539f\u751f\u753b\u5e45 1\u00d7\uff09", "Native resolution (stable, original aspect 1x)" },
-    { "\u667a\u80fd\u5206\u8fa8\u7387\uff08\u63a8\u8350\uff0c\u6309\u76ee\u6807\u8f93\u51fa\uff09", "Smart resolution (recommended, by target output)" },
-    { "\u81ea\u5b9a\u4e49\u5206\u8fa8\u7387\uff08\u624b\u52a8\u8f93\u51fa\u4e0e\u500d\u7387\uff09", "Custom resolution (manual output and scale)" },
+{ "分辨率模式", "Resolution mode" },
+    { "原味 3:2", "Original 3:2" },
+    { "智能（默认）", "Smart (default)" },
+
     { "\u8ddf\u968f\u8f93\u51fa\u753b\u5e45\uff08\u771f\u753b\u5e45\uff09", "Follow output aspect (true aspect)" },
                 {"输出分辨率", "Output Resolution"}, {"窗口模式", "Window Mode"}, {"帧率上限", "FPS Limit"}, {"超分算法", "Upscaler"}, {"语言", "Language"},
             {"鼠标捕获", "Mouse Capture"}, {"输入设备", "Input Device"}, {"兼容与诊断", "Compatibility & Diagnostics"},
             {"纹理上传同步", "Texture Upload Sync"}, {"长句字幕", "Long Subtitle"}, {"存档位置", "Save Location"},
             {"恢复默认", "Restore Defaults"}, {"撤销", "Undo"}, {"应用", "Apply"}, {"启动游戏 →", "Launch Game →"}, {"启动游戏  →", "Launch Game →"}, {"停止游戏", "Stop Game"},
-            {"选择 IPA 安装源", "Choose IPA Source"}, {"选择游戏资源", "Choose Game Resource"}, {"选择 Dead Space IPA", "Choose Dead Space IPA"},
+            {"选择 IPA / APK", "Choose IPA / APK"}, {"选择游戏资源", "Choose Game Resource"}, {"选择 Dead Space IPA", "Choose Dead Space IPA"},
             {"启动自检", "Startup Review"}, {"进入游戏", "Enter Game"}, {"已安装游戏数据", "Installed Game Data"},
             {"读取当前存档", "Read Current Save"}, {"保存插件开关", "Save Plugin Switches"}, {"启用高清纹理包", "Enable HD Texture Pack"},
             {"详细调试日志", "Verbose Debug Log"}, {"原生切枪、定位与暂停界面", "Native weapon, locator, and pause UI"},
@@ -52,6 +52,7 @@ namespace DeadSpaceUi
             {"自动配置与启动状态", "Startup Review"}, {"English", "中文"}, {"中文", "English"},
             {"窗口", "Window"}, {"无边框全屏", "Borderless Fullscreen"}, {"独占全屏", "Exclusive Fullscreen"},
             {"不限", "Unlimited"}, {"跟随内部", "Follow Internal"}, {"自动（键鼠 + 手柄）", "Auto (Keyboard + Gamepad)"},
+            {"不限（关闭垂直同步）", "Unlimited (VSync off)"},
             {"仅键鼠", "Keyboard + Mouse only"}, {"仅手柄", "Gamepad only"}, {"按住空格为副模式", "Hold Space for alternate mode"},
             {"按空格切换主／副模式", "Press Space to toggle primary/alternate"}, {"Finish（保守，默认）", "Finish (Conservative, Default)"},
             {"Flush（A/B）", "Flush (A/B)"}, {"关闭（诊断）", "Off (Diagnostics)"}, {"整段三行", "Three-line block"},
@@ -60,7 +61,8 @@ namespace DeadSpaceUi
             {"导出三槽位 ZIP", "Export Three-Slot ZIP"}, {"导入 ZIP 并恢复三槽位", "Import ZIP and Restore Slots"},
             {"选择安装位置和资源后，点击开始安装。", "Choose locations and resources, then click Install."}
             ,{"分辨率按屏幕独立识别；画质档位调整采样和过滤。", "Resolution is detected independently; quality presets adjust sampling and filtering."}
-            ,{"多重采样抗锯齿", "MSAA"}, {"各向异性过滤", "Anisotropic Filtering"}
+            ,{"超采样", "Supersampling"}, {"1×（默认）", "1× (default)"}, {"1.25×（推荐）", "1.25× (recommended)"}
+            ,{"查看画质说明", "Graphics guide"}, {"多重采样抗锯齿", "MSAA"}, {"各向异性过滤", "Anisotropic Filtering"}
             ,{"追加 CAS 锐化（可独立于 FSR1 使用）", "Add CAS sharpening (independent of FSR1)"}
             ,{"快速呈现", "Fast Present"}, {"3D加速模式（GPU copy，默认开启；关闭为兼容模式 CPU copy）", "3D acceleration (GPU copy, on by default; off uses compatible CPU copy)"}
             ,{"护眼模式（实验性）：将接近黑色的区域替换为暗灰，减少整屏黑闪", "Eye Protection Mode (Experimental): replace near-black pixels with dark gray to reduce full-screen black flashes"}
@@ -70,10 +72,10 @@ namespace DeadSpaceUi
             ,{"本游戏含高强度闪烁场景，这是原游戏为营造氛围设计的原生行为。\r\n\r\n游玩时如有不适，请立即停止游玩并及时休息。\r\n\r\n实验性护眼模式会改变黑色、暗部和原有氛围，影响观感；默认关闭，可在“画质与显示”中调整。此开关不会消除所有闪烁。", "This game contains intense flashing scenes. This is part of the original game's visual design and atmosphere.\r\n\r\nIf you feel unwell while playing, stop immediately and take a break.\r\n\r\nExperimental Eye Protection Mode changes blacks, shadows and atmosphere, affecting the intended look. It is off by default and can be adjusted in Graphics Display. It does not remove all flashing."}
             ,{"返回启动器", "Return to Launcher"}
             ,{"我已了解，开始游戏", "Understood, Start Game"}
-            ,{"屏幕匹配：1080P用4×、1440P用6×、4K用8×；内部尺寸独立于画质。\r\nMSAA 受驱动上限约束；本管线尚无 TAA，不能承诺消除所有运动闪烁。", "Screen matching: 4x at 1080p, 6x at 1440p, 8x at 4K; internal size is independent of quality.\r\nMSAA is limited by the driver; this pipeline has no TAA."}
+            ,{"基础倍率随屏幕调整。超采样在基础尺寸上生效，默认 1×，推荐 1.25×。\r\nMSAA 最高 4×，实际取决于显卡。画面不流畅时请先降低超采样倍率。", "The base scale follows the screen. Supersampling defaults to 1×. Try 1.25× first.\r\nMSAA supports up to 4× on compatible GPUs. Lower supersampling if frames drop."}
             ,{"作者与鸣谢", "Authors & Credits"}
             ,{"项目与第三方组件的来源、作者和版权说明。", "Project, third-party component, author, and copyright information."}
-            ,{"项目：死亡空间移动版（IOS端高清移植）\r\nSomJs：项目主要开发、手柄游玩测试、骁龙 Android 设备游玩测试\r\nlxyun_2（腹黑小喵）：超级校对、超级测试\r\nMisakaCharlotte（是的呀啊）：超级校对、超级测试\r\n特洛克·洛克莱斯：超级检查测试\r\n天雷本雷：键鼠游玩测试、天玑 Android 设备游玩测试\r\n豆沙包里有磁：键鼠测试（顶着极低的全转储帧率）\r\n基础项目：HyperHLE_ds_compat（非官方分支）；上游：HyperHLE、touchHLE\r\n运行库致谢：dynarmic、SDL、rust-sdl2、stb_image、openal-soft 等\r\n字体与输入资源：Noto CJK、Liberation Fonts、Kenney input prompts\r\n版权说明：Dead Space 与相关游戏素材归 Electronic Arts 所有；本项目不包含游戏数据\r\n许可：源码与第三方组件按各自许可证提供，详见 LICENSE、NOTICE 与 Docs\r\n原版 credits_list 制作名单继续保留；本名单只记录本项目贡献。", "Project: DEAD SPACE MOBILE (IOS HD port)\r\nSomJs: project development, gamepad playtesting, and Snapdragon Android playtesting\r\nlxyun_2 (腹黑小喵): super proofreading and super testing\r\nMisakaCharlotte (是的呀啊): super proofreading and super testing\r\n特洛克·洛克莱斯: super inspection testing\r\n天雷本雷: keyboard/mouse playtesting and Dimensity Android playtesting\r\n豆沙包里有磁: keyboard/mouse testing (against an extremely low full-dump frame rate)\r\nBase project: HyperHLE_ds_compat (unofficial fork); upstream: HyperHLE and touchHLE\r\nRuntime credits: dynarmic, SDL, rust-sdl2, stb_image, openal-soft, and others\r\nFonts and input assets: Noto CJK, Liberation Fonts, and Kenney input prompts\r\nCopyright: Dead Space and related game assets belong to Electronic Arts; no game data is included\r\nLicensing: source and third-party components follow their respective licenses; see LICENSE, NOTICE, and Docs\r\nThe original credits_list is preserved; this list records project contributions only."}
+            ,{"项目：DeadSpaceMobile-Restored\r\nSomJs：项目主要开发、手柄游玩测试、骁龙 Android 设备游玩测试\r\nlxyun_2（腹黑小喵）：超级校对、超级测试\r\nMisakaCharlotte（是的呀啊）：超级校对、超级测试\r\n特洛克·洛克莱斯：超级检查测试\r\n天雷本雷：键鼠游玩测试、天玑 Android 设备游玩测试\r\n豆沙包里有磁：键鼠测试（顶着极低的全转储帧率）\r\n基础项目：HyperHLE_ds_compat（非官方分支）；上游：HyperHLE、touchHLE\r\n运行库致谢：dynarmic、SDL、rust-sdl2、stb_image、openal-soft 等\r\n字体与输入资源：Noto CJK、Liberation Fonts、Kenney input prompts\r\n版权说明：Dead Space 与相关游戏素材归 Electronic Arts 所有；本项目不包含游戏数据\r\n许可：源码与第三方组件按各自许可证提供，详见 LICENSE、NOTICE 与 Docs\r\n原版 credits_list 制作名单继续保留；本名单只记录本项目贡献。", "Project: DEAD SPACE MOBILE (IOS HD port)\r\nSomJs: project development, gamepad playtesting, and Snapdragon Android playtesting\r\nlxyun_2 (腹黑小喵): super proofreading and super testing\r\nMisakaCharlotte (是的呀啊): super proofreading and super testing\r\n特洛克·洛克莱斯: super inspection testing\r\n天雷本雷: keyboard/mouse playtesting and Dimensity Android playtesting\r\n豆沙包里有磁: keyboard/mouse testing (against an extremely low full-dump frame rate)\r\nBase project: HyperHLE_ds_compat (unofficial fork); upstream: HyperHLE and touchHLE\r\nRuntime credits: dynarmic, SDL, rust-sdl2, stb_image, openal-soft, and others\r\nFonts and input assets: Noto CJK, Liberation Fonts, and Kenney input prompts\r\nCopyright: Dead Space and related game assets belong to Electronic Arts; no game data is included\r\nLicensing: source and third-party components follow their respective licenses; see LICENSE, NOTICE, and Docs\r\nThe original credits_list is preserved; this list records project contributions only."}
             ,{"屏幕匹配：3840 × 2560（底分 8×；屏幕高度 2160） 当前内部：3840 × 2560 · 输出：3840 × 2160 · 手动", "Screen match: 3840 x 2560 (base 8x; screen height 2160)  Current internal: 3840 x 2560 · Output: 3840 x 2160 · Manual"}
             ,{"鼠标捕获、瞄准与常用操作；手柄摇杆在04页单独调整。", "Mouse capture, aiming and common actions; gamepad sticks are configured on page 04."}
             ,{"视角方向", "Look Direction"}, {"反转水平+垂直", "Invert Horizontal + Vertical"}, {"只反水平", "Invert Horizontal Only"}, {"只反垂直", "Invert Vertical Only"}, {"标准", "Standard"}
@@ -82,6 +84,9 @@ namespace DeadSpaceUi
             ,{"举枪前移", "Aim Walk"}, {"举枪禁用前向疾跑", "Disable forward sprint while aiming"}, {"% 步行上限", "% walk limit"}
             ,{"移动摇杆增益", "Movement Stick Gain"}, {"空格副模式", "Space Alternate Mode"}
             ,{"举枪步行上限共用于键鼠和手柄；100%为最快步行，小拉保持原幅度。\r\nWASD 移动 · E 交互 · Ctrl 无重力跳跃 · G / B 定位 · Z 快速转身\r\nF 念力 · R 装弹 · X 旋转 · F6 检查点 · F7 画面标记", "Aim walk limit applies to keyboard and gamepad; 100% is fastest walk.\r\nWASD move · E interact · Ctrl zero-G jump · G / B locator · Z quick turn\r\nF kinesis · R reload · X rotate · F6 checkpoint · F7 frame mark"}
+            ,{"手柄振动（开火或受伤，需要手柄支持）", "Controller vibration on shots and damage (supported pads only)"}
+            ,{"交互 / 近战", "Interact / Melee"}, {"主攻击 / 锯击", "Primary / Saw"}, {"短按暂停 / 长按光标", "Pause / hold for cursor"}
+            ,{"默认键位下，收枪后 RB 锯击，RT 踩踏。LB 优先交互或按提示近战。\r\n零重力时瞄准绿色落点，按住 LT 再按 R3 或十字键上。", "Default controls with gun lowered\r\nRB saw, RT stomp. LB favors interaction or prompted attacks.\r\nIn zero G, aim at a green target. Hold LT and press R3 or D-pad Up."}
             ,{"手柄设置", "Gamepad Settings"}, {"数字按钮可交换；下方有独立的摇杆镜头设置。", "Digital buttons can be swapped; stick camera settings are below."}
             ,{"十字键：↑等离子切割器 · →切割锯 · ↓线性枪 · ←岩石取芯器\r\n长按任一方向约 450 ms 选择大脉冲。LS = L3，RS = R3。\r\n同一按钮不能绑定两个动作；更改下次启动生效。", "D-pad: Up plasma cutter · Right ripper · Down line gun · Left core extractor\r\nHold any direction for about 450 ms to select the pulse rifle. LS = L3, RS = R3.\r\nOne button cannot bind two actions; changes apply on next launch."}
             ,{"摇杆镜头", "Stick Camera"}, {"独立于鼠标设置；更改下次启动生效。向下滚动可调灵敏度与死区。", "Independent of mouse settings; changes apply on next launch. Scroll down for sensitivity and deadzone."}
@@ -96,20 +101,25 @@ namespace DeadSpaceUi
             ,{"尚未选定 IPA：选定后会显示对应的独立存档路径。", "No IPA selected yet: the edition-specific save path appears after selection."}
             ,{"安装位置", "Install Location"}, {"安装纹理", "Install Textures"}, {"更改 / 升级安装", "Change / Upgrade Install"}, {"选择 vandal.marker", "Choose vandal.marker"}, {"选择目录", "Choose Folder"}
             ,{"语言组件 / Language mode", "Language components / Language mode"}, {"高清文字组件（对话字幕 + 章节头）", "HD text component (dialogue subtitles + chapter headers)"}, {"高清中文组件（对话字幕 + 章节头）", "HD multilingual component (dialogue subtitles + chapter headers)"}, {"ⓘ 说明", "ⓘ Info"}
-            ,{"关闭后回归原生语言行为；勾选后可选择 IPA 内置语言，启动时会使用对应语言环境。", "Disable this to restore native language behavior. When enabled, choose an IPA language and the matching language environment is used at launch."}
+            ,{"游戏语言默认跟随启动器或 Windows，可在启动器中单独选择。关闭高清文字仍保留游戏语言。", "The game follows the launcher or Windows by default. Choose a game language in the launcher, even with HD text off."}
             ,{"语言模式说明", "Language mode"}
             ,{"编辑所选存档位置的 settings.sb，写入前自动备份。", "Edit settings.sb in the selected save location; a backup is made before writing."}
             ,{"攻击增强（attack）", "Attack boost (attack)"}, {"防御增强（defense）", "Defense boost (defense)"}, {"资源增强（loot）", "Loot boost (loot)"}
             ,{"常规游玩保留雾效；实验选项只用于定位问题。", "Fog stays enabled for normal play; experimental options are for diagnosis only."}
             ,{"启用已验证的 PC 渲染兼容修复", "Enable verified PC rendering fixes"}, {"修正开场贴图的远距离采样", "Fix distant sampling for opening textures"}, {"实验：重建全部贴图的远距离采样", "Experimental: rebuild distant sampling for all textures"}
-            ,{"诊断：关闭场景雾", "Diagnostic: disable scene fog"}, {"实验：背景层排除雾效", "Experimental: exclude background layer from fog"}, {"实验：慢呈现路径跳过同步等待", "Experimental: skip sync wait on slow present path"}, {"定期保存画面到 frames（影响性能）", "Periodically save frames (performance cost)"}
+            ,{"诊断：关闭场景雾", "Diagnostic: disable scene fog"}, {"实验：背景层排除雾效", "Experimental: exclude background layer from fog"}, {"实验：慢呈现路径跳过同步等待", "Experimental: skip sync wait on slow present path"}, {"帧转储", "Frame dump"}
+            ,{"F10 单帧", "F10  Single frame"}, {"F10 连续 12 帧", "F10  12-frame burst"}
+            ,{"每 120 帧自动保存", "Auto-save every 120 frames"}, {"F10 帧时间 CSV（10 秒）", "F10  Frame times CSV (10 s)"}
+            ,{"打开转储目录", "Open dumps"}, {"F10 逐帧对比（2 秒内）", "F10  Pixel comparison (up to 2 s)"}
+            ,{"下次启动生效。BMP 读回会降低帧率，每次启动最多 512 MiB。\r\n测帧率请选择 CSV，不保存图像。再按 F10 可提前结束计时。",
+              "Applies at launch. BMP capture slows play (512 MiB per run).\r\nFor timings use CSV, without images. Press F10 again to finish early."}
             ,{"关闭游戏窗口前确认退出", "Confirm before closing the game window"}, {"PC 原生视角与移动", "Native PC camera and movement"}, {"高清图文组件（章节 / 任务追踪 / 字幕；样式由外部工作台调整）", "HD text and graphics (chapters / objectives / subtitles; styled externally)"}
             ,{"性能监视器与记录（2Hz）", "Performance monitor and logging (2 Hz)"}, {"实验：GPU 章节 / 任务 / 字幕（取消勾选恢复 CPU）", "Experimental: GPU chapters / objectives / subtitles (uncheck for CPU)"}
             ,{"触摸回退瞄准点", "Touch fallback aim point"}, {"画质档位", "Quality Preset"}, {"高级画面设置", "Advanced Graphics"}, {"高级移动设置", "Advanced Movement"}, {"展开实验设置与诊断", "Expand Experimental & Diagnostics"}
             ,{"流畅", "Performance"}, {"均衡", "Balanced"}, {"清晰", "Clear"}, {"高画质", "High Quality"}, {"自定义", "Custom"}
             ,{"前进", "Forward"}, {"左移", "Strafe Left"}, {"后退", "Back"}, {"右移", "Strafe Right"}, {"念力", "Kinesis"}, {"静态能量", "Stasis"}, {"装弹", "Reload"}, {"近战", "Melee"}, {"旋转切割器", "Rotate Cutter"}, {"定位器", "Locator"}, {"快速转身", "Quick Turn"}, {"无重力跳跃", "Zero-G Jump"}
             ,{"1 等离子切割器", "1 Plasma Cutter"}, {"2 切割锯", "2 Ripper"}, {"3 线性枪", "3 Line Gun"}, {"4 岩石取芯器", "4 Core Extractor"}, {"5 大脉冲", "5 Pulse Rifle"}
-            ,{"屏幕匹配（启动时识别）", "Screen Match (detect at launch)"}, {"1x 性能", "1x Performance"}, {"2x 平衡", "2x Balanced"}, {"3x 清晰", "3x Clear"}, {"4x 精细（1920×1280）", "4x Fine (1920x1280)"}, {"5x 手动（2400×1600）", "5x Manual (2400x1600)"}, {"6x 高画质（2880×1920）", "6x High Quality (2880x1920)"}, {"7x 手动（3360×2240）", "7x Manual (3360x2240)"}, {"8x 超采样（3840×2560）", "8x Supersampling (3840x2560)"}
+            ,{"屏幕匹配（启动时识别）", "Screen Match (detect at launch)"}, {"1x 性能", "1x Performance"}, {"2x 平衡", "2x Balanced"}, {"3x 清晰", "3x Clear"}, {"4x 精细（1920×1280）", "4x Fine (1920x1280)"}, {"5x 手动（2400×1600）", "5x Manual (2400x1600)"}, {"6x 高画质（2880×1920）", "6x High Quality (2880x1920)"}, {"7x 手动（3360×2240）", "7x Manual (3360x2240)"}, {"8x 手动（3840×2560）", "8x Manual (3840x2560)"}
             ,{"2× · 已安装", "2x · Installed"}, {"4× · 已安装", "4x · Installed"}, {"6× · 已安装", "6x · Installed"}
             ,{"2× · 未安装", "2x · Not installed"}, {"4× · 未安装", "4x · Not installed"}, {"6× · 未安装", "6x · Not installed"}
             ,{"已恢复默认；启动时保存。", "Defaults restored; changes will be saved when the game starts."}
@@ -140,7 +150,7 @@ namespace DeadSpaceUi
             ,{"攻击增强", "Attack Module"}, {"防御增强", "Defense Module"}, {"资源增强", "Loot Module"}, {"节点增强", "Node Module"}, {"注册增强", "Registration Module"}
             ,{"返回所选存档位置", "Return to selected save location"}, {"恢复整组备份", "Restore backup set"}
             ,{"安装游戏资源", "Install Game Resources"}
-            ,{"尚未安装游戏资源。选择 marker 或 IPA；也可把 marker 放在启动器同目录。", "Game resources are not installed. Choose a marker or IPA, or place marker beside the launcher."}
+            ,{"尚未安装游戏资源。选择 marker、IPA 或 APK；也可把 marker 放在启动器同目录。", "Game resources are not installed. Choose a marker, IPA or APK, or place marker beside the launcher."}
             ,{"自动诊断默认关闭；F7 单次保存仍可用。", "Automatic diagnostics are off by default; manual F7 saves remain available."}
             ,{"自动诊断：标记前30秒", "Automatic diagnostics: mark the previous 30 seconds"}
             ,{"导出诊断 ZIP…", "Export diagnostics ZIP..."}, {"查看本次诊断状态", "View current diagnostic status"}, {"打开诊断文件夹", "Open diagnostics folder"}
@@ -257,19 +267,55 @@ namespace DeadSpaceUi
             {"+ Advanced Movement", "高级移动设置"}, {"- Advanced Movement", "高级移动设置"},
             {"+ Experimental & Diagnostics", "展开实验设置与诊断"}, {"- Experimental & Diagnostics", "展开实验设置与诊断"}
         };
-        private static bool english = InitialEnglish();
+        private static string preference = InitialLanguage();
+        private static bool english = !String.Equals(AutomaticGameLanguage, "zh", StringComparison.OrdinalIgnoreCase);
         internal static bool English { get { return english; } }
-        internal static string ToggleCaption { get { return english ? "中文" : "English"; } }
-        internal static void Toggle()
+        // The shell is bilingual. Keep the real Windows UI locale for automatic
+        // game selection even when that shell is displayed in English.
+        internal static string AutomaticGameLanguage
         {
-            english = !english;
+            get { return preference == "auto" ? CultureInfo.CurrentUICulture.TwoLetterISOLanguageName : preference; }
+        }
+        internal static string ToggleCaption { get { return (english ? "English" : "中文") + " ▾"; } }
+        internal static void ShowLanguageMenu(Button button, Action changed)
+        {
+            if (button.ContextMenuStrip == null)
+            {
+                var menu = new ContextMenuStrip();
+                foreach (string key in new[] { "auto", "zh", "en" })
+                {
+                    var item = new ToolStripMenuItem { Tag = key };
+                    item.Click += delegate(object sender, EventArgs args) {
+                        ChooseLanguage((string)((ToolStripMenuItem)sender).Tag);
+                        changed();
+                    };
+                    menu.Items.Add(item);
+                }
+                menu.Opening += delegate {
+                    foreach (ToolStripMenuItem item in menu.Items)
+                    {
+                        string key = (string)item.Tag;
+                        item.Checked = key == preference;
+                        item.Text = key == "auto" ? (english ? "Follow Windows" : "跟随 Windows") : key == "en" ? "English" : "中文";
+                    }
+                };
+                button.ContextMenuStrip = menu;
+                button.Disposed += delegate { menu.Dispose(); };
+            }
+            button.ContextMenuStrip.Show(button, 0, button.Height);
+        }
+        internal static void Toggle() { ChooseLanguage(english ? "zh" : "en"); }
+        private static void ChooseLanguage(string value)
+        {
+            preference = value;
+            english = !String.Equals(AutomaticGameLanguage, "zh", StringComparison.OrdinalIgnoreCase);
             // Installer and launcher share an explicit UI choice. Test/CLI
             // overrides never change the user's saved preference.
             if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TOUCHHLE_UI_LANGUAGE"))) return;
             try {
                 string file = LanguageFile();
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file));
-                System.IO.File.WriteAllText(file, english ? "en" : "zh");
+                System.IO.File.WriteAllText(file, preference);
             } catch (System.IO.IOException) { }
               catch (UnauthorizedAccessException) { }
         }
@@ -314,6 +360,7 @@ namespace DeadSpaceUi
                     .Replace("\r\n可在「游戏与存档位置」多选安装纹理，在本页选择使用的档位。", "\r\nSelect multiple texture tiers on Game Data and choose the active tier here.")
                     .Replace("启动器配置：", "Launcher config: ")
                     .Replace("原生配置与存档：", "Native config and saves: ")
+                    .Replace("未识别专用显存", "Dedicated video memory unknown")
                     .Replace("已识别：", "Detected: ")
                     .Replace("已识别:", "Detected: ")
                     .Replace("已按屏幕预置；保存后下次直接读取配置。", "screen preset applied; the saved configuration will be reused next launch.")
@@ -458,18 +505,16 @@ namespace DeadSpaceUi
             }
             foreach (Control child in control.Controls) ApplyControl(child);
         }
-        private static bool InitialEnglish()
+        private static string InitialLanguage()
         {
-            string value = Environment.GetEnvironmentVariable("TOUCHHLE_UI_LANGUAGE");
-            if (String.Equals(value, "en", StringComparison.OrdinalIgnoreCase)) return true;
-            if (String.Equals(value, "zh", StringComparison.OrdinalIgnoreCase)) return false;
+            string value = (Environment.GetEnvironmentVariable("TOUCHHLE_UI_LANGUAGE") ?? "").Trim().ToLowerInvariant();
+            if (value == "en" || value == "zh" || value == "auto") return value;
             try {
-                value = System.IO.File.ReadAllText(LanguageFile()).Trim();
-                if (value == "en") return true;
-                if (value == "zh") return false;
+                value = System.IO.File.ReadAllText(LanguageFile()).Trim().ToLowerInvariant();
+                if (value == "en" || value == "zh") return value;
             } catch (System.IO.IOException) { }
               catch (UnauthorizedAccessException) { }
-            return !String.Equals(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, "zh", StringComparison.OrdinalIgnoreCase);
+            return "auto";
         }
         private static string LanguageFile()
         {

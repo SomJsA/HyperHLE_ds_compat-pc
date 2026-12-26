@@ -18,13 +18,16 @@ namespace DeadSpaceInstaller
         internal string ProgramRoot;
         internal string GameDataRoot;
         internal string ResourcePath;
+        internal string ImportedFrom;
         internal string Tier = "4";
         internal bool CreateShortcut = true;
         internal bool CreateDesktopShortcut = true;
         internal bool RegisterInstallation = true;
         internal bool LaunchAfterInstall;
         internal bool InstallHdChinese = true;
-        internal string HdTextLanguage = "zh-tieba";
+        internal string HdTextLanguage = "auto";
+        internal bool OverlaySpecified;
+        internal bool LanguageSpecified;
         internal string LogPath;
     }
 
@@ -33,6 +36,7 @@ namespace DeadSpaceInstaller
         private const string ProgramResource = "DeadSpaceInstaller.Program.zip";
         private const string UninstallerResource = "DeadSpaceInstaller.Uninstall.exe";
         private static string I(string value) { return InstallerLanguage.Translate(value); }
+        private const string ProductName = "DeadSpaceMobile-Restored";
         private const string ProductKey = @"Software\DeadSpaceLegacy\R15";
         private const string UninstallKey =
             @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DeadSpaceLegacyR15";
@@ -143,20 +147,32 @@ namespace DeadSpaceInstaller
 
         internal static string Install(InstallOptions options, Action<string> progress)
         {
+            options.ImportedFrom = null;
             Normalize(options);
             EnsureInstallerCanWrite(options);
             EnsureGameNotRunning();
+            if (options.RegisterInstallation) PreserveLanguageOptions(options, UserLauncherIni());
             if (!String.IsNullOrWhiteSpace(options.ResourcePath) &&
                 !File.Exists(options.ResourcePath))
                 throw new FileNotFoundException(
-                    I("找不到 marker 或 IPA 安装源。"), options.ResourcePath);
+                    I("找不到 marker、IPA 或 APK 安装源。"), options.ResourcePath);
             bool resourceAlreadyInstalled =
                 HasResourceInstallation(options.GameDataRoot);
             string previousResource = FindInstalledResource(options.GameDataRoot);
             if (String.IsNullOrWhiteSpace(options.ResourcePath) &&
                 !resourceAlreadyInstalled)
                 throw new InvalidOperationException(
-                    I("首次安装必须选择 vandal.marker 或 IPA。"));
+                    I("首次安装必须选择 vandal.marker、IPA 或 APK。"));
+
+            // The silent installer bypasses the form. Reject invalid mobile
+            // packages before replacing any program files in an existing install.
+            if (!String.IsNullOrWhiteSpace(options.ResourcePath) &&
+                !DeadSpaceResources.GameSource.IsMarker(options.ResourcePath))
+            {
+                var profile = DeadSpaceResources.IpaProfiles.Inspect(options.ResourcePath);
+                if (!profile.Adapted && !profile.Experimental)
+                    throw new InvalidDataException("Unsupported game. / 不支持的游戏。");
+            }
 
             progress(I("正在解包程序文件..."));
             ExtractProgram(options.ProgramRoot);
@@ -169,7 +185,7 @@ namespace DeadSpaceInstaller
             if (!String.IsNullOrWhiteSpace(options.ResourcePath))
             {
                 progress(I("正在校验并安装游戏资源，请勿关闭安装器..."));
-                RunResourceInstaller(
+                options.ImportedFrom = RunResourceInstaller(
                     launcher,
                     options.ProgramRoot,
                     options.ResourcePath,
@@ -180,18 +196,17 @@ namespace DeadSpaceInstaller
                 bool changed = !String.Equals(previousResource, selected, StringComparison.OrdinalIgnoreCase);
                 // Defaults was freshly extracted from the program payload, even
                 // when this resource generation already existed in the cache.
-                DeadSpaceResources.ResourceSelection.Configure(Path.Combine(options.ProgramRoot, "Defaults", "DeadSpace-Launcher.ini"), selected, options.InstallHdChinese ? options.HdTextLanguage : "native", true);
+                DeadSpaceResources.ResourceSelection.Configure(Path.Combine(options.ProgramRoot, "Defaults", "DeadSpace-Launcher.ini"), selected, options.HdTextLanguage, true, options.InstallHdChinese);
                 if (options.RegisterInstallation)
-                    DeadSpaceResources.ResourceSelection.Configure(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini"), selected, options.InstallHdChinese ? options.HdTextLanguage : "native", changed);
+                    DeadSpaceResources.ResourceSelection.Configure(UserLauncherIni(), selected, options.HdTextLanguage, changed, options.InstallHdChinese);
                 progress(DeadSpaceResources.IpaProfiles.Inspect(Path.Combine(selected, "payload", "DeadSpace.ipa")).Describe(DeadSpaceUi.UiLanguage.English));
             }
             else
             {
                 progress(I("保留现有 GameData，正在更新程序..."));
-                string preservedLanguage = options.InstallHdChinese ? ExistingTextLanguage(options.HdTextLanguage) : "native";
-                DeadSpaceResources.ResourceSelection.Configure(Path.Combine(options.ProgramRoot, "Defaults", "DeadSpace-Launcher.ini"), previousResource, preservedLanguage, true);
+                DeadSpaceResources.ResourceSelection.Configure(Path.Combine(options.ProgramRoot, "Defaults", "DeadSpace-Launcher.ini"), previousResource, options.HdTextLanguage, true, options.InstallHdChinese);
                 if (options.RegisterInstallation)
-                    DeadSpaceResources.ResourceSelection.Configure(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini"), previousResource, preservedLanguage, false);
+                    DeadSpaceResources.ResourceSelection.Configure(UserLauncherIni(), previousResource, options.HdTextLanguage, false, options.InstallHdChinese);
             }
 
             WriteInstallerState(options, launcher);
@@ -206,19 +221,36 @@ namespace DeadSpaceInstaller
             return FindInstalledResource(options.GameDataRoot);
         }
 
-        private static string ExistingTextLanguage(string fallback)
+        internal static string UserLauncherIni()
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini");
-            try
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeadSpaceLegacy", "config", "pc", "DeadSpace-Launcher.ini");
+        }
+
+        // Older installers could write native to mean HD off. Preserve the
+        // checkbox independently from the chosen bank on both update paths.
+        internal static void PreserveLanguageOptions(InstallOptions options, string path)
+        {
+            if (!File.Exists(path)) return;
+            bool legacyNative = false;
+            bool? overlay = null;
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
             {
-                if (File.Exists(path))
-                    foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
-                        if (line.StartsWith("hd_text_language=", StringComparison.OrdinalIgnoreCase))
-                            return line.Substring("hd_text_language=".Length).Trim();
+                int split = line.IndexOf('=');
+                if (split < 1) continue;
+                string key = line.Substring(0, split).Trim();
+                string value = line.Substring(split + 1).Trim();
+                if (key.Equals("hd_text_language", StringComparison.OrdinalIgnoreCase) && !options.LanguageSpecified)
+                {
+                    legacyNative = value.Equals("native", StringComparison.OrdinalIgnoreCase);
+                    options.HdTextLanguage = legacyNative || value.Length == 0 ? "auto" : value;
+                }
+                if (key.Equals("overlay_enabled", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)) overlay = true;
+                    if (value == "0" || value.Equals("false", StringComparison.OrdinalIgnoreCase)) overlay = false;
+                }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            return fallback;
+            if (!options.OverlaySpecified) options.InstallHdChinese = overlay ?? (!legacyNative && options.InstallHdChinese);
         }
 
         internal static void Launch(string programRoot)
@@ -294,9 +326,9 @@ namespace DeadSpaceInstaller
                     options.LaunchAfterInstall = true;
                     continue;
                 }
-                if (name == "--native-language") { options.InstallHdChinese = false; continue; }
-                if (name == "--hd-chinese") { options.InstallHdChinese = true; options.HdTextLanguage = "zh-tieba"; continue; }
-                if (name == "--hd-language") { if (index + 1 >= args.Length) throw new ArgumentException(I("缺少参数值：") + name); options.InstallHdChinese = true; options.HdTextLanguage = args[++index]; continue; }
+                if (name == "--native-language") { options.OverlaySpecified = true; options.InstallHdChinese = false; continue; }
+                if (name == "--hd-chinese") { options.LanguageSpecified = options.OverlaySpecified = true; options.InstallHdChinese = true; options.HdTextLanguage = "zh-tieba"; continue; }
+                if (name == "--hd-language") { if (index + 1 >= args.Length) throw new ArgumentException(I("缺少参数值：") + name); options.LanguageSpecified = options.OverlaySpecified = true; options.InstallHdChinese = true; options.HdTextLanguage = args[++index]; continue; }
                 if (index + 1 >= args.Length)
                     throw new ArgumentException(I("缺少参数值：") + name);
                 string value = args[++index];
@@ -495,7 +527,7 @@ namespace DeadSpaceInstaller
             return target;
         }
 
-        private static void RunResourceInstaller(
+        private static string RunResourceInstaller(
             string launcher,
             string programRoot,
             string resourcePath,
@@ -506,9 +538,7 @@ namespace DeadSpaceInstaller
                 Path.GetTempPath(),
                 "DeadSpaceLegacy-install-result-" +
                     Guid.NewGuid().ToString("N") + ".json");
-            string sourceOption = Path.GetExtension(resourcePath)
-                .Equals(".ipa", StringComparison.OrdinalIgnoreCase)
-                ? "--ipa" : "--marker";
+            string sourceOption = DeadSpaceResources.GameSource.IsMarker(resourcePath) ? "--marker" : "--ipa";
             var arguments = new StringBuilder();
             arguments.Append("--install-resource ")
                 .Append(sourceOption).Append(" ").Append(Quote(resourcePath))
@@ -545,6 +575,11 @@ namespace DeadSpaceInstaller
                             process.ExitCode + "）：" + detail);
                     }
                 }
+                var result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(resultPath));
+                object origin;
+                if (result == null || !result.TryGetValue("origin", out origin))
+                    throw new InvalidDataException("Missing installation source receipt.");
+                return origin as string;
             }
             finally
             {
@@ -566,7 +601,7 @@ namespace DeadSpaceInstaller
             var state = new Dictionary<string, object>
             {
                 { "schema", 1 },
-                { "distribution", "DEAD SPACE MOBILE R6-dev PC" },
+                { "distribution", ProductName },
                 { "version", version },
                 { "program_root", options.ProgramRoot },
                 { "game_data_root", options.GameDataRoot },
@@ -580,7 +615,7 @@ namespace DeadSpaceInstaller
                 { "program_update_preserves_game_data", true },
                 { "full_R15_complete", false }
                 ,{ "hd_chinese_overlay", options.InstallHdChinese }
-                ,{ "hd_text_language", options.InstallHdChinese ? options.HdTextLanguage : "native" }
+                ,{ "hd_text_language", options.HdTextLanguage }
             };
             string json = new JavaScriptSerializer().Serialize(state);
             string path = Path.Combine(options.ProgramRoot, "installer.json");
@@ -702,7 +737,7 @@ namespace DeadSpaceInstaller
                     BindingFlags.SetProperty,
                     null,
                     shortcut,
-                    new object[] { "DEAD SPACE MOBILE R2" });
+                    new object[] { ProductName });
                 shortcutType.InvokeMember(
                     "Save", BindingFlags.InvokeMethod, null, shortcut, null);
                 RemoveLegacyShortcut(directory, launcher);
@@ -740,7 +775,7 @@ namespace DeadSpaceInstaller
             }
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallKey))
             {
-                key.SetValue("DisplayName", "DEAD SPACE MOBILE R2");
+                key.SetValue("DisplayName", "DeadSpaceMobile-Restored");
                 key.SetValue("DisplayVersion", version);
                 key.SetValue("Publisher", "SomJs");
                 key.SetValue("InstallLocation", options.ProgramRoot);
@@ -784,7 +819,7 @@ namespace DeadSpaceInstaller
             }
             catch (Exception error)
             {
-                MessageBox.Show(error.Message, "DEAD SPACE MOBILE",
+                MessageBox.Show(error.Message, "DeadSpaceMobile-Restored",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }

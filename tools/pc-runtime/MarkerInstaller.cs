@@ -247,7 +247,25 @@ namespace DeadSpaceBootstrap
 
         internal static string InstallIpa(string ipaPath, string dataRoot)
         {
-            string source = System.IO.Path.GetFullPath(ipaPath);
+            string ignored;
+            return InstallIpa(ipaPath, dataRoot, out ignored);
+        }
+
+        internal static string InstallIpa(string ipaPath, string dataRoot, out string origin)
+        {
+            using (var input = DeadSpaceResources.GameSource.Open(ipaPath))
+            {
+                if (input.Origin == "marker") throw new InvalidDataException("Use the marker installer.");
+                var profile = input.Profile();
+                if (!profile.Adapted && !profile.Experimental) throw new InvalidDataException("Unsupported game.");
+                string root = InstallOriginal(input.GamePath, dataRoot, System.IO.Path.GetFullPath(ipaPath));
+                origin = input.Origin;
+                return root;
+            }
+        }
+
+        private static string InstallOriginal(string source, string dataRoot, string selectedSource)
+        {
             if (!File.Exists(source))
                 throw new FileNotFoundException("IPA 不存在。", source);
             string digest = HashFile(source);
@@ -279,7 +297,7 @@ namespace DeadSpaceBootstrap
                 File.Copy(source, target, false);
                 if (HashFile(target) != digest)
                     throw new InvalidDataException("复制后的 IPA SHA-256 不匹配。");
-                WriteDirectIpaRecord(temporary, source, digest);
+                WriteDirectIpaRecord(temporary, selectedSource, digest);
                 Directory.Move(temporary, destination);
                 return destination;
             }
@@ -586,10 +604,10 @@ namespace DeadSpaceBootstrap
             installAction.Click += delegate { InstallOrChangeMarker(); };
             page.Controls.Add(installAction);
             var selection = new Panel { Location = new Point(280, 306), Size = new Size(400, 38) };
-            LabelText(selection, "安装纹理", 0, 9, 100, 24);
+            LabelText(selection, "安装纹理", 0, 7, 154, 28);
             for (int i = 0; i < installTiers.Length; i++) {
                 installTiers[i].Text = (2 + i * 2) + "×";
-                installTiers[i].SetBounds(105 + i * 95, 3, 85, 30);
+                installTiers[i].SetBounds(160 + i * 80, 3, 80, 30);
                 installTiers[i].Checked = i == 1;
                 selection.Controls.Add(installTiers[i]);
             }
@@ -625,7 +643,7 @@ namespace DeadSpaceBootstrap
             if (userRequested ||
                 MessageBox.Show(
                     this,
-                    "尚未安装游戏资源。请选择 vandal.marker 或 IPA 进行安装；安装后可更改或升级，marker 只读且不会被修改。",
+                    "尚未安装游戏资源。请选择 vandal.marker、IPA 或 APK 进行安装；安装后可更改或升级，marker 只读且不会被修改。",
                     "需要游戏资源",
                     MessageBoxButtons.OKCancel,
                     MessageBoxIcon.Information) == DialogResult.OK)
@@ -669,14 +687,21 @@ namespace DeadSpaceBootstrap
         {
             using (var dialog = new OpenFileDialog())
             {
-                dialog.Title = "选择 vandal.marker";
-                dialog.Filter = "Vandal marker (*.marker)|*.marker|所有文件 (*.*)|*.*";
+                dialog.Title = DeadSpaceUi.UiLanguage.English ? "Choose Game Resources" : "选择游戏资源";
+                dialog.Filter = DeadSpaceUi.UiLanguage.English
+                    ? "Game resources (*.marker;*.ipa;*.apk)|*.marker;*.ipa;*.apk|All files (*.*)|*.*"
+                    : "游戏资源 (*.marker;*.ipa;*.apk)|*.marker;*.ipa;*.apk|所有文件 (*.*)|*.*";
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
-                    markerSourcePath = dialog.FileName;
-                    directIpaSource = String.Empty;
-                    UpdateMarkerStatus();
-                    status.Text = "已选择 marker；点击“安装游戏资源”继续。";
+                    try
+                    {
+                        bool marker = DeadSpaceResources.GameSource.IsMarker(dialog.FileName);
+                        markerSourcePath = marker ? dialog.FileName : String.Empty;
+                        directIpaSource = marker ? String.Empty : dialog.FileName;
+                        UpdateMarkerStatus();
+                        status.Text = DeadSpaceUi.UiLanguage.English ? "Source selected. Click Install Game Resources." : "已选择安装源，点击“安装游戏资源”继续。";
+                    }
+                    catch (Exception error) { status.Text = error.Message; }
                 }
             }
         }
@@ -717,13 +742,15 @@ namespace DeadSpaceBootstrap
         {
             try
             {
-                string root = VandalMarker.InstallIpa(
-                    directIpaSource,
-                    InstallRoot());
+                string origin;
+                string root = VandalMarker.InstallIpa(directIpaSource, InstallRoot(), out origin);
                 ApplyInstalledMarker(root);
                 directIpaSource = String.Empty;
                 SaveSettings();
                 status.Text = "IPA 安装完成；程序 ZIP 更新不会覆盖该目录。";
+                string welcome = DeadSpaceResources.GameSource.Welcome(origin, DeadSpaceUi.UiLanguage.English);
+                if (welcome != null)
+                    MessageBox.Show(this, welcome, "DeadSpaceMobile-Restored", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception error)
             {
@@ -915,14 +942,14 @@ namespace DeadSpaceBootstrap
                     "\r\n点击“安装游戏资源”后安装；marker 只读且不会被修改。";
             else if (!String.IsNullOrEmpty(directIpaSource))
                 markerStatus.Text =
-                    "已选择 IPA 安装源：" + directIpaSource +
+                    (DeadSpaceUi.UiLanguage.English ? "Selected IPA / APK: " : "已选择 IPA / APK：") + directIpaSource +
                     "\r\n点击“安装游戏资源”复制到选定安装位置。";
             else
             {
                 string configuredIpa = ConfiguredLaunchIpa();
                 if (configuredIpa == null)
                     markerStatus.Text =
-                        "尚未安装游戏资源。选择 marker 或 IPA；也可把 marker 放在启动器同目录。";
+                        "尚未安装游戏资源。选择 marker、IPA 或 APK；也可把 marker 放在启动器同目录。";
                 else
                     markerStatus.Text = (DeadSpaceUi.UiLanguage.English
                         ? "Ready to play from the configured IPA: "

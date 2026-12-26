@@ -11,6 +11,10 @@ pub(crate) enum Stage {
     ShaderCompile,
     ShaderLink,
     TextureSync,
+    HostSwap,
+    FrontendTick,
+    MenuRects,
+    ModalControls,
 }
 impl Stage {
     fn index(self) -> usize { self as usize }
@@ -23,13 +27,17 @@ impl Stage {
             Self::ShaderCompile=>"shader_compile_call",
             Self::ShaderLink=>"shader_link_call",
             Self::TextureSync=>"texture_sync",
+            Self::HostSwap=>"host_swap",
+            Self::FrontendTick=>"frontend_tick",
+            Self::MenuRects=>"menu_rects",
+            Self::ModalControls=>"modal_controls",
         }
     }
 }
-pub(crate) const STAGE_COUNT:usize=Stage::TextureSync as usize+1;
-fn enabled() -> bool {
+pub(crate) const STAGE_COUNT:usize=Stage::ModalControls as usize+1;
+pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| ["TOUCHHLE_DS_PERF_TRACE", "TOUCHHLE_DS_SUPER_MONITOR"]
+    *ENABLED.get_or_init(|| ["TOUCHHLE_DS_PERF_TRACE", "TOUCHHLE_DS_SUPER_MONITOR", "TOUCHHLE_DS_MENU_COSTS"]
         .iter().any(|key| std::env::var(key).as_deref() == Ok("1")))
 }
 

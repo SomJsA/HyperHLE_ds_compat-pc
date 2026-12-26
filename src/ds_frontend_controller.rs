@@ -67,6 +67,16 @@ pub(crate) fn configured() -> bool {
 pub(crate) fn native_modal_verified(env: &crate::Environment) -> bool {
     native::modal_verified(env)
 }
+
+pub(crate) fn offline_store_owns_triggers() -> bool {
+    cfg!(target_os = "windows") && crate::frameworks::store_kit::pc_offline_preview_requested()
+        && (crate::ds_offline_station::view().is_some() || native::store_context())
+}
+/// Native stock-store page is ready on screen; generic prompts anchored to
+/// its bottom buttons belong in the footer bar, not over the item rows.
+pub(crate) fn native_store_page() -> bool {
+    native::store_page_ready()
+}
 pub(crate) fn enabled() -> bool {
     SUPPORTED.load(Ordering::Relaxed) && configured()
 }
@@ -165,6 +175,38 @@ pub(crate) fn capture_menu() -> bool {
             MENU_FRAME.load(Ordering::Relaxed),
         )
 }
+
+// A station or pause handler must own input until it actually closes. Only
+// the loading-to-gameplay overlap needs to discover a newly spawned player
+// while the frontend still owns the last rendered menu.
+fn handoff_candidate(page: u32, loading: bool, modal: bool) -> bool {
+    !modal && (loading || matches!(page, 15..=17))
+}
+
+pub(crate) fn may_handoff_to_player() -> bool {
+    handoff_candidate(
+        state(),
+        loading::active(),
+        native::modal_active() || native::legacy::active(),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn player_discovery_is_limited_to_the_loading_handoff() {
+    for page in [5, 6, 7, 9, 12, 18, UNKNOWN] {
+        assert!(!handoff_candidate(page, false, false));
+        assert!(handoff_candidate(page, true, false));
+    }
+    for page in 15..=17 {
+        assert!(handoff_candidate(page, false, false));
+    }
+    for page in [5, 15, 16, 17, 18, UNKNOWN] {
+        assert!(!handoff_candidate(page, false, true));
+        assert!(!handoff_candidate(page, true, true));
+    }
+}
+
 pub(crate) fn observe_ui_handler(env: &crate::Environment, handler: u32) {
     native::observe_handler(env, handler);
 }
@@ -279,6 +321,9 @@ pub(crate) fn native_difficulty_verified(env: &crate::Environment) -> bool {
     native::difficulty_verified(env)
 }
 pub(crate) fn queue_menu_action(action: Action) {
+    if crate::ds_offline_station::action(action) {
+        return;
+    }
     if std::env::var("TOUCHHLE_DS_FRONTEND_TRACE").as_deref() == Ok("1") {
         echo!(
             "[DSfrontendInput] queue menu action={:?} state={}",
@@ -305,7 +350,12 @@ pub(crate) fn queue_menu_action(action: Action) {
         native::legacy::queue(action);
     } else {native::queue(action);}
 }
+pub(crate) fn tick_offline_store(env: &mut crate::Environment) {
+    native::tick_offline_store(env);
+}
+
 pub(crate) fn tick_native(env: &mut crate::Environment) {
+    let _cost = crate::ds_perf::Timer::new(crate::ds_perf::Stage::FrontendTick);
     loading::tick(env);
     if !loading::active() {
         if enabled() || native::legacy::enabled() {native::tick(env);}
@@ -314,7 +364,14 @@ pub(crate) fn tick_native(env: &mut crate::Environment) {
 }
 pub(crate) fn menu_cursor() -> Option<Point> {
     if loading::active(){return None;}
-    native::cursor()
+    native::cursor(false)
+}
+pub(crate) fn menu_display_cursor() -> Option<Point> {
+    if loading::active() { return None; }
+    // Page 5 also sets focus before the first input, and accepts keyboard
+    // navigation. Only the painted focus marker uses the icon offset.
+    // Physical hover disables live.cursor. Activation still uses menu_cursor.
+    native::cursor(true)
 }
 pub(crate) fn hover(point: Point) {
     if loading::active(){return;}
@@ -323,6 +380,9 @@ pub(crate) fn hover(point: Point) {
         return;
     }
     native::hover(point);
+}
+pub(crate) fn chapter_arrow_hit(env: &crate::Environment, window: u32, x: i32, y: i32) -> bool {
+    capture_menu() && native::chapter_arrow_hit(env, window, x, y)
 }
 pub(crate) fn hint_text() -> Option<&'static str> {
     if (!capture_menu() && !capture_scene_dialog())
@@ -379,19 +439,19 @@ pub(crate) fn overlay() -> Vec<([f32; 12], [f32; 4])> {
 }
 
 pub(crate) fn observe_loading(env:&crate::Environment, owner:u32){loading::observe(env,owner);}
+pub(crate) fn loading_layer_owner()->u32{loading::layer_owner()}
 pub(super) use loading::DRAW_PUSH as LOADING_DRAW_PUSH;
 pub(crate) fn legacy_loading_draw_site(env:&crate::Environment)->Option<u32> {loading::legacy_draw_site(env)}
 pub(crate) fn loading_active()->bool {loading::active()}
+pub(crate) fn loading_layer_active()->bool {loading::layer_active()}
 pub(crate) fn loading_prompt_visible() -> bool { loading::show_footer() }
 pub(crate) fn loading_footer_draw_site(env: &crate::Environment) -> Option<u32> { loading::footer_draw_site(env) }
 pub(crate) fn arm_loading_footer() { loading::arm_footer(); }
 pub(crate) fn cancel_loading_input(){loading::cancel();}
 
-pub(crate) fn modal_active()->bool { native::modal_active() }
 pub(crate) fn pause_menu()->bool {
     enabled() && (native::is_pause() || matches!(HUD_STATE.load(Ordering::Relaxed), 2 | 3))
 }
-pub(crate) fn home_page()->bool {capture_menu() && state()==5 && !native::modal_active()}
 pub(crate) fn delete_rect()->Option<[f32;4]> {native::delete_rect()}
 
 pub(crate) fn prompt_controls() -> (Vec<([f32; 4], bool)>, Option<[f32; 4]>) {
@@ -402,25 +462,6 @@ pub(crate) fn prompt_controls() -> (Vec<([f32; 4], bool)>, Option<[f32; 4]>) {
         return (native::legacy::action_rects(), native::legacy::navigation_rect());
     }
     (native::action_rects(), native::navigation_rect())
-}
-
-pub(crate) fn key_row_anchor(rect: [f32; 4], cancel: bool) -> Point {
-    key_row_anchor_width(rect,cancel,if cancel {35.}else{52.})
-}
-pub(crate) fn key_row_anchor_width(rect:[f32;4],cancel:bool,width:f32)->Point {
-    let height = 14.;
-    // Adjacent main-menu buttons have no side gap: put the legend above
-    // its own button instead of drawing it over the neighbouring Options icon.
-    let (x, y) = if rect[1]>=250. && (rect[2]>=85. || (!cancel && rect[0]>=350.)) {
-        (rect[0]+rect[2]/2.-width/2., rect[1]-height-4.)
-    } else if rect[0] >= width + 8. {
-        (rect[0] - width - 6., rect[1] + rect[3] / 2. - height / 2.)
-    } else if rect[0] + rect[2] + width + 8. <= 480. {
-        (rect[0] + rect[2] + 6., rect[1] + rect[3] / 2. - height / 2.)
-    } else {
-        (rect[0] + rect[2] / 2. - width / 2., rect[1] - height - 4.)
-    };
-    Point::new(x.clamp(3., 477. - width), y.clamp(3., 303.))
 }
 
 fn push_rect(
@@ -502,23 +543,6 @@ mod tests {
             assert_eq!(keyboard_action(key), Some(Action::Cancel));
         }
         assert_eq!(keyboard_action(K::W), None);
-    }
-    #[test]
-    fn control_key_rows_stay_beside_actual_controls_and_inside_the_viewport() {
-        for rect in [
-            [391., 271., 60., 49.],
-            [30., 271., 60., 49.],
-            [0., 0., 50., 15.],
-            [450., 305., 30., 15.],
-        ] {
-            for cancel in [false, true] {
-                let at = key_row_anchor(rect, cancel);
-                let width = if cancel { 35. } else { 52. };
-                assert!(at.x >= 0. && at.x + width <= 480.);
-                assert!(at.y >= 0. && at.y + 14. <= 320.);
-                assert!((at.y - rect[1]).abs() < 40.);
-            }
-        }
     }
     #[test]
     fn scene_cancel_wins_over_confirm_before_consumption() {

@@ -5,6 +5,8 @@
 本项目使用 AI 辅助开发，部分可选高清纹理也使用了 AI 放大。[了解详情](#ai-use)  
 I use AI to help develop this project and upscale some textures in the optional HD packs. [How I use AI](#ai-use)
 
+[R8.8.9「老吴」 / Lao Wu](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases/tag/20261226-r8.8.9) · [源码与构建说明 / Source and build instructions](dev-docs/R8.8.9-SOURCE.md)
+
 Windows 安装器不含游戏数据。首次安装时，从 Releases 下载 EXE 或 ZIP，任选其一。两者包含同一个安装器。升级前请备份存档，已有资源可留空来源栏。
 
 The Windows installer requires game data. Download either the EXE or the ZIP from Releases. Both contain the same installer. Back up your saves before updating. If your data is already installed, leave the source field blank.

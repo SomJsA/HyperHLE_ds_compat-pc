@@ -17,8 +17,8 @@ namespace DeadSpaceUi
         internal const string ProjectUrl = "https://github.com/" + Repository;
         internal const string ReleaseUrl = ProjectUrl + "/releases/latest";
         internal const string ApiUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
-        internal const string CurrentTag = "20261208-r6";
-        internal const string CurrentReleaseUrl = ProjectUrl + "/releases/tag/" + CurrentTag;
+        internal const string CurrentTag = "20261226-r8.8.9";
+        internal const string LegacyMatrixUrl = ProjectUrl + "/releases/tag/20261208-r6";
 
         internal sealed class Result { internal string State, Tag; }
         private static Result FromTag(string tag)
@@ -130,7 +130,7 @@ namespace DeadSpaceUi
             content.Dock = DockStyle.Top; content.AutoSize = true; content.ColumnCount = 1; content.Padding = new Padding(24);
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); Controls.Add(content);
             Add("00 关于", "00 About", 20, true);
-            Add("死亡空间移动版（IOS端高清移植）", "DEAD SPACE MOBILE", 17, true);
+            Add("DeadSpaceMobile-Restored", "DeadSpaceMobile-Restored", 17, true);
             Add("快行动，破坏者！\r\n让我们把泰坦空间站烧成灰！", "Wake the fuck up, Vandal !\r\nWe Have a Titan Station to Burn !", 11, false);
             Add("基于 touchHLE 与 HyperHLE。项目仓库当前可能处于私有状态。", "Based on touchHLE and HyperHLE. The project repository may currently be private.", 10, false);
             Add("SomJs：项目主要开发、手柄游玩测试、骁龙 Android 设备游玩测试\r\n"+
@@ -139,7 +139,7 @@ namespace DeadSpaceUi
                 "SomJs: lead development, gamepad and Snapdragon Android playtesting\r\n"+
                 "lxyun_2 (腹黑小喵): extensive proofreading and testing\r\nMisakaCharlotte (是的呀啊): extensive proofreading and testing\r\n"+
                 "特洛克·洛克莱斯: extensive verification and testing\r\n天雷本雷: keyboard/mouse and Dimensity Android playtesting\r\n豆沙包里有磁: keyboard/mouse testing at very low frame rates with full dumps", 10, false);
-            AddLink("问题反馈 / Bug reports · DeadSpaceMobile Community", "https://github.com/SomJsA/DeadSpaceMobile-Community/issues");
+            AddLink("问题反馈 / Bug reports · DeadSpaceMobile-Restored", "https://github.com/SomJsA/DeadSpaceMobile-Restored/issues");
             AddLink("PC 项目 / PC project", ReleaseChannel.ProjectUrl);
             AddLink("touchHLE", "https://github.com/touchHLE/touchHLE");
             AddLink("HyperHLE", "https://github.com/HyperHLE/HyperHLE");
@@ -151,7 +151,7 @@ namespace DeadSpaceUi
             Add("检查 GitHub 更新", "GitHub updates", 13, true);
             Add("当前版本："+ReleaseChannel.CurrentTag, "Current version: "+ReleaseChannel.CurrentTag, 10, false);
             AddLink("R6 · IPA 兼容表 / IPA compatibility matrix",
-                ReleaseChannel.CurrentReleaseUrl);
+                ReleaseChannel.LegacyMatrixUrl);
             Add(
                 "R6 适配常见旧 IPA，可直接导入。建议使用匹配 1.3.34 的 vandal.marker。旧版存档按版本隔离，编辑前可备份。逐版验收范围见兼容表。",
                 "R6 supports direct import of common legacy IPAs. The matching 1.3.34 vandal.marker is recommended. Legacy saves are isolated by edition and can be backed up before editing. See the matrix for coverage by edition.", 9, false);

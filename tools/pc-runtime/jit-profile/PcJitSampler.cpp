@@ -77,17 +77,22 @@ int wmain(int argc,wchar_t** argv) {
   if(!QueryFullProcessImageNameW(process.value,0,image,&image_size) || _wcsicmp(image,argv[6])!=0) {
     std::fprintf(stderr,"process executable identity mismatch\n");return 4;
   }
-  Handle threads{CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0)};
-  if(threads.value==INVALID_HANDLE_VALUE) return 3;
+  // Only examine the process whose creation time and image we just checked.
+  // A system-wide thread snapshot isn't needed to find its oldest live thread.
   DWORD main_tid=0; unsigned long long first=~0ull;
-  THREADENTRY32 entry{};entry.dwSize=sizeof(entry);
-  for(BOOL more=Thread32First(threads.value,&entry);more;more=Thread32Next(threads.value,&entry)) {
-    if(entry.th32OwnerProcessID!=pid) continue;
-    Handle thread{OpenThread(THREAD_QUERY_LIMITED_INFORMATION,FALSE,entry.th32ThreadID)};
-    FILETIME c,e,k,u;
-    if(thread.value && GetThreadTimes(thread.value,&c,&e,&k,&u) && ticks(c)<first) {
-      first=ticks(c);main_tid=entry.th32ThreadID;
+  {
+    Snapshot snapshot;
+    if(PssCaptureSnapshot(process.value,PSS_CAPTURE_THREADS,0,&snapshot.value)!=ERROR_SUCCESS) return 3;
+    Marker marker;
+    if(PssWalkMarkerCreate(nullptr,&marker.value)!=ERROR_SUCCESS) return 3;
+    PSS_THREAD_ENTRY row{};
+    DWORD error;
+    while((error=PssWalkSnapshot(snapshot.value,PSS_WALK_THREADS,marker.value,&row,sizeof(row)))==ERROR_SUCCESS) {
+      if(row.ProcessId!=pid || row.ExitStatus!=STILL_ACTIVE) continue;
+      const auto created_at=ticks(row.CreateTime);
+      if(created_at<first) { first=created_at; main_tid=row.ThreadId; }
     }
+    if(error!=ERROR_NO_MORE_ITEMS) return 3;
   }
   if(!main_tid) return 3;
   Handle output{CreateFileW(argv[5],GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr)};

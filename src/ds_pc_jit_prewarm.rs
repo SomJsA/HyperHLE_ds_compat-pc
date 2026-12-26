@@ -7,7 +7,7 @@ use std::sync::{OnceLock, atomic::{AtomicBool, Ordering}};
 
 // Exact executable slice used to collect the block addresses. Legacy images
 // can have a compatible player layout and unrelated code at these addresses.
-const ORIGINAL_1_3_34_SHA256: [u8; 32] = [
+pub(crate) const ORIGINAL_1_3_34_SHA256: [u8; 32] = [
     0x47, 0x32, 0xdb, 0x25, 0x74, 0x30, 0x0a, 0x54,
     0x07, 0xb7, 0x83, 0xc7, 0x2e, 0x0c, 0xaa, 0x60,
     0x02, 0xe9, 0x61, 0x44, 0x13, 0x79, 0xcb, 0xb8,

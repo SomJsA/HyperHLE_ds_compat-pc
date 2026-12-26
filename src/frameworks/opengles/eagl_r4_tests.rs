@@ -53,6 +53,8 @@ fn r4_es2_present_rotation_quality_and_guest_state() {
     win.set_share_with_current_context(false);
     let mut contexts:[Box<dyn GLESContext>;2]=[Box::new(GLES2OnGL3Context::new(&mut win).unwrap()),Box::new(GLES2NativeContext::new(&mut win).unwrap())];
     let mut transfers=[TransferState::default(),TransferState::default()];
+    let mut visits = [0usize; 2];
+    let mut last_name = [0u32; 2];
     let mut texts=[crate::ds_host_overlay::GpuState::default(),crate::ds_host_overlay::GpuState::default()];
     let mut presents=[crate::gles::present::PresentState::default(),crate::gles::present::PresentState::default()];
     use crate::gles::gles2_raw as gl;
@@ -61,6 +63,10 @@ fn r4_es2_present_rotation_quality_and_guest_state() {
     for mode in [0,1,2] {
         std::env::set_var("TOUCHHLE_DS_PRESENT_FSR",mode.to_string());
         for (index,degrees) in [(0,0),(1,90),(0,180),(1,270),(0,90)] {
+            // Each context changes its source pattern between frames.
+            let mut colors = colors;
+            colors.rotate_left(visits[index] % 4);
+            visits[index] += 1;
             let mut driver=contexts[index].make_current(&mut win);let gles=driver.as_mut();
             unsafe {
                 // A freshly selected driver can retain initialization errors;
@@ -95,6 +101,14 @@ fn r4_es2_present_rotation_quality_and_guest_state() {
                 gles.ResolveMultisampleFramebufferAPPLE();
                 assert_eq!(gles.GetError(),0,"matching-format resolve");
                 gles.BindFramebuffer(gl::FRAMEBUFFER,fbo);
+                echo!("[R8-gl-test] context={} visit={} previous={} rb={}",index,visits[index],last_name[index],rb);
+                last_name[index] = rb;
+                // Check the resolved source independently of both copy paths.
+                for (q, color) in colors.iter().enumerate() {
+                    let mut pixel = [0u8; 4];
+                    gles.ReadPixels(8+16*(q as i32%2),12+24*(q as i32/2),1,1,gl::RGBA,gl::UNSIGNED_BYTE,pixel.as_mut_ptr().cast());
+                    assert_eq!(pixel,*color,"resolved input mode={mode} context={index} quadrant={q}");
+                }
                 let mut app_vbo=0;gles.GenBuffers(1,&mut app_vbo);gles.BindBuffer(gl::ARRAY_BUFFER,app_vbo);
                 gles.BufferData(gl::ARRAY_BUFFER,256,std::ptr::null(),gl::STATIC_DRAW);
                 let attrs=[6u32,7,14,15];

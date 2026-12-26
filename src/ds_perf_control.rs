@@ -6,20 +6,22 @@ const AUTO: u8 = u8::MAX;
 static GPU_PRESENT_COPY: AtomicU8 = AtomicU8::new(AUTO);
 static TEXTURE_SYNC: AtomicU8 = AtomicU8::new(AUTO);
 static GPU_TEXT_OVERLAY: AtomicU8 = AtomicU8::new(AUTO);
-static FPS_LIMIT: AtomicU8 = AtomicU8::new(AUTO);
+// Do not truncate 360/480/540 Hz overrides or alias a valid rate with AUTO.
+static FPS_LIMIT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(u16::MAX);
 static READBACK_FINISH: AtomicU8 = AtomicU8::new(AUTO);
 
 pub(crate) fn fps_limit(configured: Option<f64>) -> Option<f64> {
     match FPS_LIMIT.load(Ordering::Relaxed) {
-        AUTO => configured,
+        u16::MAX => configured,
         0 => None,
         fps => Some(f64::from(fps)),
     }
 }
 
-pub(crate) fn set_fps_limit(fps: u8) {
+pub(crate) fn set_fps_limit(fps: u16) {
     FPS_LIMIT.store(fps, Ordering::Relaxed);
-    echo!("[DSperfControl] fps_limit={fps} (0=off)");
+    let frame = crate::window::DS_FRAME_COUNTER.load(Ordering::Relaxed);
+    echo!("[DSperfControl] fps_limit={fps} (0=off) frame={frame}");
 }
 
 pub(crate) fn gpu_text_overlay() -> bool {

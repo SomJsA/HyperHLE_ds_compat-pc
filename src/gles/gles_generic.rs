@@ -2355,6 +2355,7 @@ pub trait GLES {
 /// This changes wrapper storage only; context ownership and GL ordering stay
 /// on their existing thread. No raw context/guest pointer is moved to a worker.
 pub enum GLESHandle<'a> {
+    NativeEs2(super::gles2_native::GLES2Native<'a>),
     DesktopEs1(super::gles1_on_gl2::GLES1OnGL2<'a>),
     Borrowed(&'a mut (dyn GLES + 'a)),
     Boxed(Box<dyn GLES + 'a>),
@@ -2362,12 +2363,12 @@ pub enum GLESHandle<'a> {
 impl<'a> std::ops::Deref for GLESHandle<'a> {
     type Target = dyn GLES + 'a;
     fn deref(&self) -> &Self::Target {
-        match self { Self::DesktopEs1(v) => v, Self::Borrowed(v) => *v, Self::Boxed(v) => v.as_ref() }
+        match self { Self::NativeEs2(v) => v, Self::DesktopEs1(v) => v, Self::Borrowed(v) => *v, Self::Boxed(v) => v.as_ref() }
     }
 }
 impl<'a> std::ops::DerefMut for GLESHandle<'a> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        match self { Self::DesktopEs1(v) => v, Self::Borrowed(v) => *v, Self::Boxed(v) => v.as_mut() }
+        match self { Self::NativeEs2(v) => v, Self::DesktopEs1(v) => v, Self::Borrowed(v) => *v, Self::Boxed(v) => v.as_mut() }
     }
 }
 impl<'a> AsMut<dyn GLES + 'a> for GLESHandle<'a> {

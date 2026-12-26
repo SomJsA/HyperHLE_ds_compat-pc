@@ -58,7 +58,7 @@ pub(crate) fn prime(env:&mut Environment) {
 }
 pub(crate) fn poll(env:&mut Environment) {
     if !env.framework_state.opengles.ds_pc_transform.configured {return;}
-    let request=crate::window::DS_PC_TRANSFORM_HOST_REQUEST.swap(-1,Relaxed);
+    let request = crate::window::take_pc_request(&crate::window::DS_PC_TRANSFORM_HOST_REQUEST);
     if request>=0 {
         env.framework_state.opengles.ds_pc_transform.trigger=None;
         if request==0 {

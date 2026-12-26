@@ -1,22 +1,64 @@
 //! CC0 Kenney input sprites, packed once and cached by the owning GL context.
-//! Geometry follows verified native widget bounds in 480x320 coordinates.
+//! Geometry follows normalized native widget bounds and the active viewport.
 use super::{gles11_raw as gl, GLES};
-use crate::{ds_frontend_controller as ui, image::Image};
+use crate::{
+    ds_frontend_controller as ui,
+    ds_frontend_layout::{PromptLayout, HEIGHT, WIDTH},
+    image::Image,
+};
 
 const ATLAS: &[u8] = include_bytes!("../../tools/pc-runtime/assets/input-prompts/atlas.png");
 const SIZE: (u32, u32) = (512, 384);
-// English labels live in a taller sheet; every icon keeps its coordinates.
+// English uses the bottom strip for the continue prompt. Its unused Chinese
+// continue slot can fit a full-width Select label beside the direction keys.
 const ATLAS_EN: &[u8] = include_bytes!("../../tools/pc-runtime/assets/input-prompts/atlas-en.png");
 const EN_SIZE: (u32, u32) = (512, 436);
 
-fn english_ui() -> bool {
-    std::env::var("TOUCHHLE_DS_UI_LANGUAGE")
-        .map(|value| value.to_ascii_lowercase().starts_with("en"))
-        .unwrap_or(false)
+// Cache language with the GL atlas. The launcher chooses the game bank and
+// launcher UI independently; native/unknown banks retain the UI fallback.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PromptLanguage { Zh, En, Fr, De, It, Es, Ja, Ko }
+
+impl PromptLanguage {
+    fn resolve(bank: &str, ui: &str) -> Self {
+        match bank.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase().as_str() {
+            "zh" => Self::Zh,
+            "en" => Self::En,
+            "fr" => Self::Fr,
+            "de" => Self::De,
+            "it" => Self::It,
+            "es" => Self::Es,
+            "ja" => Self::Ja,
+            "ko" => Self::Ko,
+            _ if ui.to_ascii_lowercase().starts_with("en") => Self::En,
+            _ => Self::Zh,
+        }
+    }
+
+    fn words(self) -> [&'static str; 3] {
+        match self {
+            Self::Zh => ["选择", "按", "以继续"],
+            Self::En => ["Select", "Press", "to continue"],
+            Self::Fr => ["Choisir", "Appuyez sur", "pour continuer"],
+            Self::De => ["Wählen", "Drücke", "zum Fortfahren"],
+            Self::It => ["Scegli", "Premi", "per continuare"],
+            Self::Es => ["Elegir", "Pulsa", "para continuar"],
+            Self::Ja => ["選択", "", "で続ける"],
+            Self::Ko => ["선택", "", "눌러 계속"],
+        }
+    }
 }
 
-fn atlas() -> (&'static [u8], (u32, u32)) {
-    if english_ui() { (ATLAS_EN, EN_SIZE) } else { (ATLAS, SIZE) }
+fn prompt_language() -> PromptLanguage {
+    static LANGUAGE: std::sync::OnceLock<PromptLanguage> = std::sync::OnceLock::new();
+    *LANGUAGE.get_or_init(|| PromptLanguage::resolve(
+        &std::env::var("TOUCHHLE_DS_TEXT_LANGUAGE").unwrap_or_default(),
+        &std::env::var("TOUCHHLE_DS_UI_LANGUAGE").unwrap_or_default(),
+    ))
+}
+
+fn atlas(english: bool) -> (&'static [u8], (u32, u32)) {
+    if english { (ATLAS_EN, EN_SIZE) } else { (ATLAS, SIZE) }
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +90,7 @@ impl Icon {
             Self::X => [8., 120., 96., 96.],
             Self::Arrows => [120., 120., 192., 128.],
             Self::Dpad => [320., 120., 96., 96.],
+            Self::Select if english => [232., 264., 154., 60.],
             Self::Select => [420., 142., 88., 60.],
             Self::Delete => [8., 264., 96., 96.],
             Self::Start => [120., 264., 96., 64.],
@@ -69,16 +112,13 @@ fn sprite(
     vertices: &mut Vec<f32>,
     uv: &mut Vec<f32>,
     icon: Icon,
-    x: f32,
-    y: f32,
-    h: f32,
+    [x, y, w, h]: [f32; 4],
     english: bool,
     size: (u32, u32),
 ) {
-    let w = icon.width(h, english);
     let r = icon.pixels(english);
-    let (left, right) = (x / 240. - 1., (x + w) / 240. - 1.);
-    let (top, bottom) = (1. - y / 160., 1. - (y + h) / 160.);
+    let (left, right) = (2. * x / WIDTH - 1., 2. * (x + w) / WIDTH - 1.);
+    let (top, bottom) = (1. - 2. * y / HEIGHT, 1. - 2. * (y + h) / HEIGHT);
     vertices.extend_from_slice(&[
         left, top, right, top, right, bottom, left, top, right, bottom, left, bottom,
     ]);
@@ -93,93 +133,92 @@ fn sprite(
     uv.extend_from_slice(&[u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1]);
 }
 
-pub(crate) fn geometry() -> (Vec<f32>, Vec<f32>) {
-    let english = english_ui();
-    let (_, size) = atlas();
+// In the main menu the focused tab is also the confirm target. Drawing the
+// navigation hint *inside* that short tab obscures the native caption. Keep
+// separate card, cancel and footer anchors independent on the other screens.
+fn shared_tab(rect: [f32; 4], cancel: bool, navigation: Option<[f32; 4]>) -> bool {
+    !cancel && navigation == Some(rect) && rect[3] < 64.0 && rect[1] > HEIGHT * 0.5
+}
+
+fn row_width(icons: &[Icon], height: f32, english: bool) -> f32 {
+    icons.iter().map(|icon| icon.width(height, english) + 4.0).sum::<f32>() - 4.0
+}
+
+fn store_footer_anchor(rect: [f32; 4], size: (f32, f32)) -> (f32, f32) {
+    let beside_button = rect[0] - size.0 - 4.0;
+    let x = if beside_button >= 3.0 { beside_button } else { rect[0] + 3.0 };
+    let y = (rect[1] + rect[3] - size.1 - 4.0).clamp(2.0, HEIGHT - size.1 - 2.0);
+    (x, y)
+}
+
+pub(crate) fn geometry(viewport_size: (u32, u32)) -> (Vec<f32>, Vec<f32>) {
+    let english = prompt_language() != PromptLanguage::Zh;
+    let (_, atlas_size) = atlas(english);
+    let layout = PromptLayout::new(viewport_size);
     let (controls, navigation) = ui::prompt_controls();
     let (mut vertices, mut uv) = (Vec::new(), Vec::new());
-    let keyboard=ui::keyboard_hints();
+    let keyboard = ui::keyboard_hints();
+    let store_page = ui::native_store_page();
     let confirm: &[Icon] = if keyboard { &[Icon::E, Icon::Enter] } else { &[Icon::A] };
+    let cancel = if keyboard { Icon::Q } else { Icon::X };
+    let direction = if keyboard { Icon::Arrows } else { Icon::Dpad };
+    let mut row = |icons: &[Icon], height: f32, anchor: &dyn Fn((f32, f32)) -> (f32, f32)| {
+        let gap = 4.0;
+        let width = row_width(icons, height, english);
+        let (mut x, y) = anchor(layout.size(width, height));
+        for &icon in icons {
+            let (w, h) = layout.size(icon.width(height, english), height);
+            sprite(&mut vertices, &mut uv, icon, [x, y, w, h], english, atlas_size);
+            x += w + layout.size(gap, 0.0).0;
+        }
+    };
+
     if ui::loading_active() {
         if ui::loading_prompt_visible() {
-            let icons = std::iter::once(Icon::Press)
+            let press = (!prompt_language().words()[1].is_empty()).then_some(Icon::Press);
+            let icons: Vec<_> = press.into_iter()
                 .chain(confirm.iter().copied())
-                .chain(std::iter::once(Icon::Continue));
-            let width = icons.clone().map(|icon| icon.width(14., english) + 4.).sum::<f32>() - 4.;
-            let mut x = 240. - width / 2.;
-            for icon in icons {
-                sprite(&mut vertices, &mut uv, icon, x, 296., 14., english, size);
-                x += icon.width(14., english) + 4.;
+                .chain(std::iter::once(Icon::Continue))
+                .collect();
+            row(&icons, 14.0, &|size| layout.bottom_center(10.0, size));
+        }
+    } else if ui::pause_menu() {
+        row(&[if keyboard { Icon::Escape } else { Icon::Start }], 12.0,
+            &|size| layout.bottom_center(14.0, size));
+        if let Some(rect) = navigation {
+            let icons: Vec<_> = confirm.iter().copied().chain([direction, Icon::Select]).collect();
+            row(&icons, 12.0, &|size| layout.action(rect, size));
+        }
+    } else {
+        let mut navigation = navigation;
+        for (rect, is_cancel) in controls {
+            if shared_tab(rect, is_cancel, navigation) {
+                let icons: &[Icon] = if keyboard {
+                    &[direction, Icon::Select, Icon::E, Icon::Enter]
+                } else {
+                    &[direction, Icon::Select, Icon::A]
+                };
+                row(icons, 12.0, &|size| layout.action(rect, size));
+                navigation = None;
+                continue;
+            }
+            let icons = if is_cancel { std::slice::from_ref(&cancel) } else { confirm };
+            if store_page {
+                // Back and Purchase/Sell/Apply buttons sit in the bottom bar.
+                // The default "above the button" anchor lands inside the last
+                // native item rows and hides their localized label/price. Put
+                // the same keycaps beside the buttons, inside that bar.
+                row(icons, 14.0, &|size| store_footer_anchor(rect, size));
+            } else {
+                row(icons, 14.0, &|size| layout.action(rect, size));
             }
         }
-        return (vertices, uv);
-    }
-    if ui::pause_menu() {
-        let icons: &[Icon] = if keyboard { &[Icon::Escape] } else { &[Icon::Start] };
-        let height = 12.;
-        let width: f32 = icons.iter().map(|icon| icon.width(height, english) + 3.).sum::<f32>() - 3.;
-        let mut x = 240. - width / 2.;
-        for icon in icons {
-            // Leave a safe-area margin below the prompt row so the full
-            // Continue/Alt labels remain visible on the native pause HUD.
-            sprite(&mut vertices, &mut uv, *icon, x, 294., height, english, size);
-            x += icon.width(height, english) + 3.;
+        if let Some(rect) = ui::delete_rect() {
+            row(&[if keyboard { Icon::Delete } else { Icon::Start }], 14.0,
+                &|size| layout.action(rect, size));
         }
         if let Some(rect) = navigation {
-            let direction = if keyboard { Icon::Arrows } else { Icon::Dpad };
-            let prompts = confirm.iter().copied().chain([direction, Icon::Select]);
-            let width = prompts.clone().map(|icon| icon.width(height, english) + 4.).sum::<f32>() - 4.;
-            let at = ui::key_row_anchor_width(rect, false, width);
-            let mut x = at.x;
-            for icon in prompts {
-                sprite(&mut vertices, &mut uv, icon, x, at.y, height, english, size);
-                x += icon.width(height, english) + 4.;
-            }
-        }
-        return (vertices, uv);
-    }
-    for (rect,cancel) in controls {
-        let icons:&[Icon]=if cancel {if keyboard {&[Icon::Q]}else{&[Icon::X]}}else{confirm};
-        let width=icons.iter().map(|i|i.width(14., english)+4.).sum::<f32>()-4.;
-        let at=ui::key_row_anchor_width(rect,cancel,width);let mut x=at.x;
-        for &icon in icons {sprite(&mut vertices,&mut uv,icon,x,at.y,14., english, size);x+=icon.width(14., english)+4.;}
-    }
-    if let Some(rect)=ui::delete_rect() {
-        let icon=if keyboard {Icon::Delete}else{Icon::Start};
-        let at=ui::key_row_anchor_width(rect,false,icon.width(14., english));
-        sprite(&mut vertices,&mut uv,icon,at.x,at.y,14., english, size);
-    }
-    if let Some(rect) = navigation {
-        let h = 12.;
-        let direction=if keyboard {Icon::Arrows}else{Icon::Dpad};
-        let width = direction.width(h, english) + Icon::Select.width(h, english) + 5.;
-        let (x, y) = if ui::home_page() {(420.,216.)}
-        else if ui::modal_active() { (170.,292.) }
-        else if rect[1]>=250. && rect[2]<=160. { (210.,249.) }
-        else if rect[3] > 65. {
-            (
-                rect[0] + rect[2] / 2. - width / 2.,
-                if rect[1] + rect[3] + h + 6. <= 317. {
-                    rect[1] + rect[3] + 6.
-                } else {
-                    rect[1] - h - 6.
-                },
-            )
-        } else if rect[2] >= 180. {
-            (
-                rect[0] + rect[2] - width - 12.,
-                rect[1] + rect[3] / 2. - h / 2.,
-            )
-        } else if rect[0] + rect[2] + width + 6. <= 477. {
-            (rect[0] + rect[2] + 6., rect[1] + rect[3] / 2. - h / 2.)
-        } else {
-            (rect[0] - width - 6., rect[1] + rect[3] / 2. - h / 2.)
-        };
-        let mut x = x.clamp(3., 477. - width);
-        let y = y.clamp(3., 305.);
-        for icon in [direction, Icon::Select] {
-            sprite(&mut vertices, &mut uv, icon, x, y, h, english, size);
-            x += icon.width(h, english) + 5.;
+            row(&[direction, Icon::Select], 12.0, &|size| layout.navigation(rect, size));
         }
     }
     (vertices, uv)
@@ -206,13 +245,71 @@ fn image(sheet: &'static [u8], size: (u32, u32)) -> Result<Image, String> {
     Image::from_bytes(sheet)
 }
 
+// Only update the text cells of the extended sheet. Derive sizes from actual
+// glyph ink bounds, leaving two transparent pixels around each sprite.
+fn write_prompt_labels(sheet: &mut Image, language: PromptLanguage) {
+    use rusttype::{point, Font, Scale};
+    let bytes: &[u8] = match language {
+        PromptLanguage::Ja => include_bytes!("../../touchHLE_fonts/NotoSansJP-Regular.otf"),
+        PromptLanguage::Ko => include_bytes!("../../touchHLE_fonts/NotoSansKR-Regular.otf"),
+        _ => include_bytes!("../../touchHLE_fonts/LiberationSans-Regular.ttf"),
+    };
+    let font = Font::try_from_bytes(bytes).expect("bundled prompt font");
+    let stride = sheet.dimensions().0 as usize * 4;
+    let pixels = sheet.pixels_mut();
+    for (icon, word) in [Icon::Select, Icon::Press, Icon::Continue].into_iter().zip(language.words()) {
+        if language == PromptLanguage::En && !matches!(icon, Icon::Select) {
+            continue; // Preserve both original English loading sprites.
+        }
+        let [x, y, w, h] = icon.pixels(true).map(|v| v as usize);
+        let start = y * stride + x * 4;
+        for row in 0..h {
+            let at = start + row * stride;
+            pixels[at..at + w * 4].fill(0);
+        }
+        if word.is_empty() { continue; }
+        let mut size = 60.0;
+        while size >= 8.0 {
+            let glyphs: Vec<_> = font.layout(word, Scale::uniform(size), point(0., 0.)).collect();
+            let bounds = glyphs.iter().filter_map(|g| g.pixel_bounding_box()).reduce(|mut a, b| {
+                a.min.x = a.min.x.min(b.min.x);
+                a.min.y = a.min.y.min(b.min.y);
+                a.max.x = a.max.x.max(b.max.x);
+                a.max.y = a.max.y.max(b.max.y);
+                a
+            });
+            let Some(bounds) = bounds else { break };
+            if bounds.width() + 4 > w as i32 || bounds.height() + 4 > h as i32 {
+                size -= 1.;
+                continue;
+            }
+            let dx = (w as i32 - bounds.width()) / 2 - bounds.min.x;
+            let dy = (h as i32 - bounds.height()) / 2 - bounds.min.y;
+            for glyph in glyphs {
+                if let Some(b) = glyph.pixel_bounding_box() {
+                    glyph.draw(|gx, gy, coverage| {
+                        let col = (dx + b.min.x + gx as i32) as usize;
+                        let row = (dy + b.min.y + gy as i32) as usize;
+                        let at = start + row * stride + col * 4;
+                        // GL_ONE expects premultiplied RGBA.
+                        let rgba = [183., 237., 243., 255.].map(|c| (c * coverage).round() as u8);
+                        pixels[at..at + 4].copy_from_slice(&rgba);
+                    });
+                }
+            }
+            break;
+        }
+    }
+}
+
 /// The caller owns one atlas cache per actual GL context.
 pub(crate) unsafe fn ensure_atlas(gles: &mut dyn GLES, cached: &mut Option<u32>) -> Option<u32> {
     if let Some(texture) = *cached {
         return (texture != 0).then_some(texture);
     }
-    let (sheet_bytes, sheet_size) = atlas();
-    let image = match image(sheet_bytes, sheet_size) {
+    let english = prompt_language() != PromptLanguage::Zh;
+    let (sheet_bytes, sheet_size) = atlas(english);
+    let mut image = match image(sheet_bytes, sheet_size) {
         Ok(image) => image,
         Err(error) => {
             *cached = Some(0);
@@ -221,6 +318,9 @@ pub(crate) unsafe fn ensure_atlas(gles: &mut dyn GLES, cached: &mut Option<u32>)
         }
     };
     let mut binding = 0;
+    if english {
+        write_prompt_labels(&mut image, prompt_language());
+    }
     let mut unpack = 0;
     gles.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut binding);
     gles.GetIntegerv(gl::UNPACK_ALIGNMENT, &mut unpack);
@@ -260,8 +360,8 @@ pub(crate) unsafe fn ensure_atlas(gles: &mut dyn GLES, cached: &mut Option<u32>)
 }
 
 /// Existing present callers restore guest GL state.
-pub(super) unsafe fn draw(gles: &mut dyn GLES) {
-    let (vertices, uv) = geometry();
+pub(super) unsafe fn draw(gles: &mut dyn GLES, viewport_size: (u32, u32)) {
+    let (vertices, uv) = geometry(viewport_size);
     if vertices.is_empty() {
         return;
     }
@@ -298,6 +398,97 @@ pub(super) unsafe fn draw(gles: &mut dyn GLES) {
 mod tests {
     use super::*;
     #[test]
+    fn store_footer_prompts_stay_below_rows_and_beside_native_buttons() {
+        // Verified current-1.3.34 store rects at 480x320 logical points.
+        for (rect, width) in [([30., 271., 60., 49.], 14.), ([310., 276., 145., 44.], 32.)] {
+            let size = (width, 14.);
+            let (x, y) = store_footer_anchor(rect, size);
+            // Store rows are clipped to y < 263 (153 + 110); the footer begins below them.
+            assert!(y >= 263., "prompt intrudes into the row list: {y}");
+            assert!(y + size.1 <= HEIGHT - 2.0);
+            assert!(x >= 3.0 && x + size.0 <= WIDTH - 3.0);
+            // The legend sits next to its native button rather than on the button label.
+            assert!(x + size.0 <= rect[0] || x >= rect[0] + rect[2]);
+        }
+    }
+    #[test]
+    fn select_uses_english_label_without_clipping_or_changing_adjacent_keys() {
+        let mut image = Image::from_bytes(ATLAS_EN).unwrap();
+        let original = image.pixels().to_vec();
+        write_prompt_labels(&mut image, PromptLanguage::En);
+        assert_ne!(Icon::Select.pixels(true), Icon::Select.pixels(false));
+        let [x, y, w, h] = Icon::Select.pixels(true).map(|v| v as usize);
+        let mut ink = 0;
+        for (i, pixel) in image.pixels().chunks_exact(4).enumerate() {
+            let (col, row) = (i % EN_SIZE.0 as usize, i / EN_SIZE.0 as usize);
+            if (x..x + w).contains(&col) && (y..y + h).contains(&row) {
+                if pixel[3] != 0 {
+                    assert!(col > x && col + 1 < x + w && row > y && row + 1 < y + h);
+                    assert!(pixel[..3].iter().all(|c| *c <= pixel[3]));
+                    ink += 1;
+                }
+            } else {
+                assert_eq!(pixel, &original[i * 4..i * 4 + 4]);
+            }
+        }
+        assert!(ink > 500);
+    }
+
+    #[test]
+    fn game_bank_controls_prompts_even_with_a_different_launcher_language() {
+        use PromptLanguage::*;
+        assert_eq!(PromptLanguage::resolve("zh-tieba", "en"), Zh);
+        assert_eq!(PromptLanguage::resolve("native", "en"), En);
+        assert_eq!(PromptLanguage::resolve("", "zh"), Zh);
+        for (bank, lang) in [("en-original", En), ("FR_fr", Fr), ("de", De), ("it", It),
+                             ("es", Es), ("ja-original", Ja), ("ko-original", Ko)] {
+            assert_eq!(PromptLanguage::resolve(bank, "zh"), lang);
+            let mut sheet = Image::from_bytes(ATLAS_EN).unwrap();
+            write_prompt_labels(&mut sheet, lang);
+            let stride = EN_SIZE.0 as usize;
+            for (icon, word) in [Icon::Select, Icon::Press, Icon::Continue].into_iter().zip(lang.words()) {
+                let [x,y,w,h] = icon.pixels(true).map(|v| v as usize);
+                let mut ink = 0;
+                for j in 0..h {
+                    for i in 0..w {
+                        let alpha = sheet.pixels()[4 * ((y + j) * stride + x + i) + 3];
+                        if alpha != 0 {
+                            if lang != En || matches!(icon, Icon::Select) {
+                                assert!(i >= 2 && i + 2 < w && j >= 2 && j + 2 < h);
+                            }
+                            ink += 1;
+                        }
+                    }
+                }
+                if word.is_empty() { assert_eq!(ink, 0); } else { assert!(ink > 150, "{word}"); }
+            }
+        }
+    }
+
+    #[test]
+    fn main_menu_hint_clears_entire_tab_in_both_languages() {
+        let keys = [Icon::Arrows, Icon::Select, Icon::E, Icon::Enter];
+        let pad = [Icon::Dpad, Icon::Select, Icon::A];
+        for x in [8.435852, 99.54306, 264.88577, 356.83655] {
+            let rect = [x, 268.0, 84.35853, 35.0];
+            assert!(shared_tab(rect, false, Some(rect)));
+            assert!(!shared_tab(rect, true, Some(rect)));
+            assert!(!shared_tab(rect, false, Some([x, 128.0, 88.0, 88.0])));
+            for viewport in [(1920, 1080), (1680, 720), (1024, 768)] {
+                let layout = PromptLayout::new(viewport);
+                for english in [false, true] {
+                    for icons in [&keys[..], &pad[..]] {
+                        let size = layout.size(row_width(icons, 12.0, english), 12.0);
+                        let (left, top) = layout.action(rect, size);
+                        assert!(left >= 0.0 && left + size.0 <= WIDTH);
+                        assert!(top >= 0.0 && top + size.1 < rect[1]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn embedded_atlas_and_sprite_coordinates_agree() {
         let icons = [
             Icon::E,
@@ -321,7 +512,14 @@ mod tests {
                 let rect = icon.pixels(english);
                 assert!(rect[0] + rect[2] <= size.0 as f32 && rect[1] + rect[3] <= size.1 as f32);
                 let (mut vertices, mut uv) = (Vec::new(), Vec::new());
-                sprite(&mut vertices, &mut uv, icon, 10., 20., 14., english, size);
+                sprite(
+                    &mut vertices,
+                    &mut uv,
+                    icon,
+                    [10., 20., 14. * rect[2] / rect[3], 14.],
+                    english,
+                    size,
+                );
                 assert_eq!(vertices.len(), uv.len());
                 assert_eq!(vertices.len(), 12);
                 assert!(uv.iter().all(|n| *n >= 0. && *n <= 1.));

@@ -10,6 +10,12 @@ const WORLD_101_LAYOUT: &str = "2df8d4afe778ebdccfbebb68fbab04991f1a0a77683cd90e
 static PATCH: OnceLock<Box<[u8]>> = OnceLock::new();
 static WORLD_TUTORIAL_PATCH: OnceLock<Box<[u8]>> = OnceLock::new();
 
+// Only the stock 1.3.34 overlay came from the verified layout expected by
+// the chapter carousel. Never layer it over an unrelated legacy resource.
+pub(super) fn is_verified_layout(bytes: &[u8]) -> bool {
+    PATCH.get().is_some_and(|cached| std::ptr::eq(cached.as_ref(), bytes))
+}
+
 pub(super) fn mount(bundle: &mut FsNode, bundle_id: &str) {
     if bundle_id != "com.ea.deadspace.bv" { return; }
     let mut node = bundle;
@@ -21,7 +27,7 @@ pub(super) fn mount(bundle: &mut FsNode, bundle_id: &str) {
     let original = match location {
         FileLocation::Path(path) => std::fs::read(path),
         FileLocation::IpaFileRef(file) => { let mut bytes = Vec::new(); file.open().read_to_end(&mut bytes).map(|_| bytes) },
-        FileLocation::EmbeddedFile(file) => Ok(file.0.to_vec()),
+        FileLocation::EmbeddedFile(file) => Ok(file.as_ref().to_vec()),
         FileLocation::ResourceFilePath(_) => return,
     };
     let Ok(original) = original else {return;};
@@ -39,7 +45,7 @@ pub(super) fn mount(bundle: &mut FsNode, bundle_id: &str) {
         return;
     };
     let bytes = cache.get_or_init(|| patched.into_boxed_slice());
-    *location = FileLocation::EmbeddedFile(EmbeddedFile(bytes));
+    *location = FileLocation::EmbeddedFile(EmbeddedFile::Static(bytes));
     if source_hash == WORLD_101_LAYOUT {
         log!("[DStutorial-layout] mounted World 1.0.1 extended tutorial border source_sha256={WORLD_101_LAYOUT} bytes={}", bytes.len());
     } else {

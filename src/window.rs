@@ -19,6 +19,9 @@ mod ds_key_bindings;
 mod ds_gamepad_bindings;
 #[path = "ds_held_inputs.rs"]
 mod ds_held_inputs;
+#[cfg(target_os = "windows")]
+#[path = "ds_input_cadence.rs"]
+mod ds_input_cadence;
 #[path = "ds_pc_input.rs"]
 pub(crate) mod ds_pc_input;
 #[path = "ds_frame_journal.rs"]
@@ -67,6 +70,8 @@ mod ds_test_pad;
 
 #[path="ds_fire_control.rs"]
 pub(crate) mod ds_fire_control;
+#[path = "ds_pc_combat_input.rs"]
+pub(crate) mod ds_pc_combat_input;
 pub(crate) fn ds_pad_mode_toggle()->bool {std::env::var("TOUCHHLE_DS_CONTROLLER_FIRE_MODE").as_deref()!=Ok("split")}
 pub(crate) fn ds_keyboard_alt_hold()->bool {std::env::var("TOUCHHLE_DS_KEYBOARD_ALT_MODE").as_deref()!=Ok("toggle")}
 
@@ -169,6 +174,7 @@ use crate::image::Image;
 use crate::matrix::Matrix;
 use crate::options::Options;
 use crate::Environment;
+pub(crate) mod pad_feedback;
 use sdl2::mouse::MouseButton;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::surface::Surface;
@@ -732,6 +738,8 @@ static DS_FRAME_HISTORY: std::sync::OnceLock<std::sync::Mutex<DsFrameHistory>> =
 /// optional present diagnostics use this instead of compositor/vsync callbacks.
 pub fn ds_record_present_frame() {
     let now = std::time::Instant::now();
+    #[cfg(target_os = "windows")]
+    crate::ds_swap_trace::phases::present(DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed), now);
     let history = DS_FRAME_HISTORY.get_or_init(|| {
         std::sync::Mutex::new(DsFrameHistory {
             last_present: None,
@@ -830,6 +838,20 @@ pub(crate) fn ds_monitor_frame_stats() -> [f64; 6] {
 /// (door / console / kinesis prompt) is located and a tap is queued at it.
 pub static DS_EKEY_INTERACT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+pub(crate) static DS_PAD_SHOULDER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub static DS_PAD_INTERACT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static DS_INDEPENDENT_COMBAT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn ds_independent_combat_enabled() -> bool {
+    DS_INDEPENDENT_COMBAT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn ds_set_independent_combat_enabled(enabled: bool) {
+    DS_INDEPENDENT_COMBAT.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
 /// Data-coordinate replacement for the E key's colour-blob ring scan.
 /// `TOUCHHLE_DS_PROMPT_UV="tex,u0,u1,v0,v1"` makes the draw tracer record where
 /// that prompt sprite was drawn (see `ds_set_prompt_xy`); the E key then taps
@@ -919,6 +941,16 @@ pub static DS_QTE_INJECT_HOLD: std::sync::atomic::AtomicU32 =
 pub static DS_EKEY_HOLD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 pub static DS_AIM_REQUEST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[inline]
+pub(crate) fn take_pc_request(slot: &std::sync::atomic::AtomicI32) -> i32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    // The inbox publishes 0/1, with -1 denoting no pending action. Do not
+    // issue a locked exchange at each JIT boundary for an empty slot.
+    // A publication after the load remains pending for the following poll.
+    if slot.load(Relaxed) < 0 { -1 } else { slot.swap(-1, Relaxed) }
+}
+
 pub static DS_PC_SKIN_HOST_REQUEST: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
 pub static DS_PC_SKIN_INPUT_REQUEST: std::sync::atomic::AtomicI32 =
@@ -1288,6 +1320,12 @@ pub struct Window {
     event_pump: sdl2::EventPump,
     event_queue: VecDeque<Event>,
     last_polled: Instant,
+    #[cfg(target_os = "windows")]
+    ds_poll_cadence: ds_input_cadence::Cadence,
+    #[cfg(target_os = "windows")]
+    ds_poll_native: bool,
+    #[cfg(target_os = "windows")]
+    ds_poll_counters: Option<ds_input_cadence::Counters>,
     /// Separate queue for extremely high-priority events (e.g. app about to
     /// terminate).
     high_priority_event: Option<Event>,
@@ -1321,6 +1359,7 @@ pub struct Window {
     device_orientation: DeviceOrientation,
     controller_ctx: sdl2::GameControllerSubsystem,
     controllers: Vec<sdl2::controller::GameController>,
+    pad_feedback: pad_feedback::Feedback,
     dpad_state: DpadState,
     stick_active: bool,
     controller_lt_down: bool,
@@ -1335,6 +1374,7 @@ pub struct Window {
     ds_ui_key_held: std::collections::HashSet<sdl2::keyboard::Keycode>,
     ds_ui_capture_previous: bool,
     ds_test_pad: Option<ds_test_pad::TestPad>,
+    ds_offline_sticks: HashMap<u32, crate::ds_offline_station::Stick>,
     /// Keyboard-driven virtual stick (WASD / arrow keys). Games that only
     /// understand a virtual analogue stick (Dead Space) are otherwise
     /// unplayable without a gamepad.
@@ -1367,6 +1407,7 @@ pub struct Window {
     /// walking after the player lets go (measured 2026-10-10: no input at all
     /// and the camera still advanced through the door, mean|diff| 57 over 10 s).
     mouse_left_button: ds_mouse_capture::LeftButton,
+    ds_combat_input: ds_pc_combat_input::State,
     ds_native_input_tick: Instant,
     ds_diag_native_stick: Option<(f32,f32)>,
     ds_diag_native_look: (f32,f32),
@@ -1492,18 +1533,31 @@ impl Window {
                     Command::AimToggle=>DS_AIM_REQUEST.store(2,Relaxed),
                     Command::NativeStick(x,y)=>self.ds_diag_native_stick=Some((x,y)),
                     Command::NativeLook(x,y)=>{self.ds_diag_native_look.0+=x;self.ds_diag_native_look.1+=y;},
-                    Command::Ui(action)=>{
-                        use sdl2::keyboard::{Keycode as K,Mod,Scancode};
-                        let key=match action.as_str(){
-                            "up"=>K::Up,"down"=>K::Down,"left"=>K::Left,"right"=>K::Right,
-                            "confirm"=>K::E,"cancel"=>K::X,"delete"=>K::Delete,_=>return,
-                        };
-                        let (timestamp,window_id,keycode,scancode,keymod,repeat)=(0,self.window.id(),Some(key),Scancode::from_keycode(key),Mod::NOMOD,false);
-                        for event in [
-                            sdl2::event::Event::KeyDown{timestamp,window_id,keycode,scancode,keymod,repeat},
-                            sdl2::event::Event::KeyUp{timestamp,window_id,keycode,scancode,keymod,repeat},
-                        ] {
-                            if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(event)){echo!("[DScontrol] ui enqueue failed: {}",error);}
+                    Command::Ui(action)=>self.ds_push_ui_key(&action),
+                    Command::UiLater(action,frames)=>self.ds_schedule_control(
+                        DS_FRAME_COUNTER.load(Relaxed)+frames as u64,
+                        format!("ui {action}"),
+                    ),
+                    Command::PadLater(name,down,frames)=>self.ds_schedule_control(
+                        DS_FRAME_COUNTER.load(Relaxed)+frames as u64,
+                        format!("pad {name} {}",if down{"down"}else{"up"}),
+                    ),
+                    Command::MouseLater{x,y,click,frames}=>self.ds_schedule_control(
+                        DS_FRAME_COUNTER.load(Relaxed)+frames as u64,
+                        format!("mouse {} {x} {y}",if click{"click"}else{"move"}),
+                    ),
+                    Command::PauseTest(kind)=>{
+                        let now=DS_FRAME_COUNTER.load(Relaxed);
+                        self.ds_schedule_control(now+60,"pad START down".into());
+                        self.ds_schedule_control(now+70,"pad START up".into());
+                        match kind.as_str() {
+                            "esc"=>self.ds_schedule_control(now+600,"ui esc".into()),
+                            "b"=>{
+                                self.ds_schedule_control(now+600,"pad B down".into());
+                                self.ds_schedule_control(now+610,"pad B up".into());
+                            }
+                            "mouse"=>self.ds_schedule_control(now+600,"mouse click 0.5 0.5".into()),
+                            _=>{}
                         }
                     },
                     Command::DirectionKey {slot,down}=>{
@@ -1519,38 +1573,22 @@ impl Window {
                     },
                     Command::Fire(mode)=>ds_fire_control::enqueue(ds_fire_control::Input::Fire(ds_fire_control::Source::Diagnostic,match mode {1=>Some(false),2=>Some(true),_=>None})),
                     Command::Release=>ds_fire_control::enqueue(ds_fire_control::Input::Release(ds_fire_control::Source::Diagnostic)),
-                    Command::TestMouse{x,y,click}=>{
-                        let (win_w,win_h)=self.window.size();
-                        let px=(x*win_w as f32).round() as i32;
-                        let py=(y*win_h as f32).round() as i32;
-                        let (xrel, yrel) = if ds_background_test() {
-                            let (old_x, old_y) = self.ds_test_mouse.replace((px, py))
-                                .unwrap_or((win_w as i32 / 2, win_h as i32 / 2));
-                            (px - old_x, py - old_y)
-                        } else {
-                            (0, 0)
-                        };
-                        let timestamp=unsafe{sdl2_sys::SDL_GetTicks()};
-                        let window_id=self.window.id();
-                        let motion=sdl2::event::Event::MouseMotion{timestamp,window_id,which:0,
-                            mousestate:sdl2::mouse::MouseState::from_sdl_state(0),
-                            x:px,y:py,xrel,yrel};
-                        if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(motion)){echo!("[DScontrol] mouse enqueue failed: {}",error);}
-                        if click {
-                            for down in [true,false] {
-                                let event=if down{
-                                    sdl2::event::Event::MouseButtonDown{timestamp,window_id,which:0,mouse_btn:sdl2::mouse::MouseButton::Left,clicks:1,x:px,y:py}
-                                }else{
-                                    sdl2::event::Event::MouseButtonUp{timestamp,window_id,which:0,mouse_btn:sdl2::mouse::MouseButton::Left,clicks:1,x:px,y:py}
-                                };
-                                if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(event)){echo!("[DScontrol] mouse enqueue failed: {}",error);}
-                            }
-                        }
-                    },
+                    Command::TestMouse{x,y,click}=>self.ds_push_test_mouse(x,y,click),
                     Command::TestPadButton(name,down)=>self.ds_test_pad_input(&name,Some(down),None),
+                    Command::TestPadEvent(name,down)=>self.ds_push_test_pad_event(&name,down),
                     Command::TestPadAxis(name,value)=>self.ds_test_pad_input(&name,None,Some(value)),
                     Command::Cancel=>self.ds_cancel_inputs(),
+                    Command::Pause=>{
+                        ds_queue_hud(ds_hud_commands::HudCommand::Pause);
+                        echo!("[DScontrol] native pause queued");
+                    },
+                    Command::Resume(source)=>{
+                        crate::ds_frontend_controller::request_native_resume();
+                        echo!("[DScontrol] native resume requested via {}",source);
+                    },
                     Command::Mark=>DS_MARK.store(true,Relaxed),
+                    #[cfg(target_os = "windows")]
+                    Command::FrameDump => { crate::ds_frame_dump::trigger(); }
                     Command::ReportProblem=>crate::ds_diagnostics::mark_problem(),
                     Command::Probe=>{DS_PROBE.store(true,Relaxed);DS_MARK.store(true,Relaxed);},
                     Command::TestAssist(enabled)=>{
@@ -1583,6 +1621,61 @@ impl Window {
             Err(error)=>echo!("[DScontrol] rejected: {}",error),
         }
     }
+    /// Queue a control action for a later host frame. The emulator's control
+    /// inbox stops being polled while the native pause owns the loop, so the
+    /// actual SDL input must be armed before the pause takes effect.
+    fn ds_schedule_control(&mut self, at: u64, text: String) {
+        echo!("[DScontrol] delayed {} @frame {}", text, at);
+        self.ds_script.push((at, text));
+    }
+
+    /// Queue one real SDL key press/release through this emulator's own event
+    /// queue. The `esc` action is the pause-menu resume key; `cancel` remains
+    /// the historical X mapping used by existing menu scripts.
+    fn ds_push_ui_key(&self, action: &str) {
+        use sdl2::keyboard::{Keycode as K,Mod,Scancode};
+        let key=match action {
+            "up"=>K::Up,"down"=>K::Down,"left"=>K::Left,"right"=>K::Right,
+            "confirm"=>K::E,"cancel"=>K::X,"esc"=>K::Escape,"delete"=>K::Delete,_=>return,
+        };
+        let (timestamp,window_id,keycode,scancode,keymod,repeat)=(0,self.window.id(),Some(key),Scancode::from_keycode(key),Mod::NOMOD,false);
+        for event in [
+            sdl2::event::Event::KeyDown{timestamp,window_id,keycode,scancode,keymod,repeat},
+            sdl2::event::Event::KeyUp{timestamp,window_id,keycode,scancode,keymod,repeat},
+        ] {
+            if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(event)){echo!("[DScontrol] ui enqueue failed: {}",error);}
+        }
+    }
+
+    fn ds_push_test_mouse(&mut self, x: f32, y: f32, click: bool) {
+        let (win_w,win_h)=self.window.size();
+        let px=(x*win_w as f32).round() as i32;
+        let py=(y*win_h as f32).round() as i32;
+        let (xrel, yrel) = if ds_background_test() {
+            let (old_x, old_y) = self.ds_test_mouse.replace((px, py))
+                .unwrap_or((win_w as i32 / 2, win_h as i32 / 2));
+            (px - old_x, py - old_y)
+        } else {
+            (0, 0)
+        };
+        let timestamp=unsafe{sdl2_sys::SDL_GetTicks()};
+        let window_id=self.window.id();
+        let motion=sdl2::event::Event::MouseMotion{timestamp,window_id,which:0,
+            mousestate:sdl2::mouse::MouseState::from_sdl_state(0),
+            x:px,y:py,xrel,yrel};
+        if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(motion)){echo!("[DScontrol] mouse enqueue failed: {}",error);}
+        if click {
+            for down in [true,false] {
+                let event=if down{
+                    sdl2::event::Event::MouseButtonDown{timestamp,window_id,which:0,mouse_btn:sdl2::mouse::MouseButton::Left,clicks:1,x:px,y:py}
+                }else{
+                    sdl2::event::Event::MouseButtonUp{timestamp,window_id,which:0,mouse_btn:sdl2::mouse::MouseButton::Left,clicks:1,x:px,y:py}
+                };
+                if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(event)){echo!("[DScontrol] mouse enqueue failed: {}",error);}
+            }
+        }
+    }
+
     /// Returns [true] if touchHLE is running on a device where we should always
     /// display fullscreen, but SDL2 will let us control the orientation, i.e.
     /// Android devices.
@@ -1677,7 +1770,9 @@ impl Window {
             let gain: f32=std::env::var("TOUCHHLE_DS_KEY_STICK_GAIN").ok().and_then(|v|v.parse().ok()).unwrap_or(2.0);
             if self.key_stick != (0.0,0.0) {x=self.key_stick.0*gain;y=self.key_stick.1*gain;}
             else if sample_controller {
-                let (sx,sy,_)=self.get_controller_stick(options,true);x=sx;y=sy;
+                if !self.ds_offline_sticks.values().any(crate::ds_offline_station::Stick::owns_stick) {
+                    let (sx,sy,_)=self.get_controller_stick(options,true);x=sx;y=sy;
+                }
                 if self.dpad_state.left || self.dpad_state.right || self.dpad_state.up || self.dpad_state.down {
                     (x,y)=self.pad_directions.vector();
                 }
@@ -1711,6 +1806,15 @@ impl Window {
         self.ds_look_accum=(0.0,0.0);self.controller_look_pending=false;
     }
 
+    pub(crate) fn ds_consume_jump_chord(&mut self, valid: bool) {
+        self.pad_weapons.cancel_hold(0);
+        if valid {
+            self.ds_start_zero_g_jump("LT+DPadUp");
+        } else {
+            echo!("[DSjump] LT+DPadUp: zero-G without a valid landing target");
+        }
+    }
+
     fn ds_start_zero_g_jump(&mut self, source: &str) {
         self.ds_shake_start = Some(std::time::Instant::now());
         echo!(
@@ -1729,6 +1833,68 @@ impl Window {
                 .controllers
                 .iter()
                 .any(|controller| controller.axis(sdl2::controller::Axis::TriggerLeft) > 16000)
+    }
+
+    pub(crate) fn ds_has_combat_edges(&self) -> bool {
+        self.ds_combat_input.has_edges()
+    }
+
+    pub(crate) fn ds_cancel_combat_buttons(&mut self) {
+        if ds_independent_combat_enabled() {
+            self.ds_combat_input.cancel();
+        }
+    }
+
+    pub(crate) fn ds_next_combat_action(
+        &mut self,
+        context: ds_pc_combat_input::Context,
+    ) -> Option<(ds_pc_combat_input::Button, Option<ds_pc_combat_input::Action>)> {
+        self.ds_combat_input.next_action(context, ds_pad_mode_toggle())
+    }
+
+    fn ds_record_combat_button(&mut self, button: ds_pc_combat_input::Button, down: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let aiming = self.controller_lt_physical_down
+            || self.ds_mouse_right_down
+            || DS_AIM_ACTIVE.load(Relaxed)
+            || DS_AIM_REQUEST.load(Relaxed) > 0;
+        self.ds_combat_input.edge(button, down, aiming);
+    }
+
+    fn ds_combat_mouse_owned(&self) -> bool {
+        !self.ds_mouse_capture.forced_off
+            && !self.ds_capture_suspended
+            && !self.ds_alt_released
+            && !self.ds_gamepad_cursor_mode
+            && !crate::ds_frontend_controller::capture_menu()
+            && !crate::ds_frontend_controller::capture_scene_dialog()
+            && crate::ds_offline_station::view().is_none()
+            && (self.ds_mouse_capture.captured
+                || DS_AIM_ACTIVE.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn ds_rearm_combat_buttons(&mut self) {
+        use ds_pc_combat_input::Button;
+        use sdl2::controller::{Axis, Button as PadButton};
+        if !self.ds_combat_input.awaiting_neutral() {
+            return;
+        }
+        let mouse = sdl2::mouse::MouseState::from_sdl_state(unsafe {
+            sdl2_sys::SDL_GetMouseState(std::ptr::null_mut(), std::ptr::null_mut())
+        });
+        self.ds_combat_input
+            .rearm_if_neutral(Button::MouseLeft, !mouse.left());
+        self.ds_combat_input
+            .rearm_if_neutral(Button::MouseMiddle, !mouse.middle());
+        let primary = ds_remap_pad(PadButton::RightShoulder, true);
+        self.ds_combat_input.rearm_if_neutral(
+            Button::Primary,
+            self.controllers.iter().all(|pad| !pad.button(primary)),
+        );
+        self.ds_combat_input.rearm_if_neutral(
+            Button::TriggerRight,
+            self.controllers.iter().all(|pad| pad.axis(Axis::TriggerRight) < 6000),
+        );
     }
 
     /// Refresh the physical LT level once per input turn. Native control/QTE
@@ -2106,6 +2272,12 @@ impl Window {
             event_pump,
             event_queue: VecDeque::new(),
             last_polled: Instant::now() - Duration::from_secs(1),
+            #[cfg(target_os = "windows")]
+            ds_poll_cadence: Default::default(),
+            #[cfg(target_os = "windows")]
+            ds_poll_native: ds_native_inputs(),
+            #[cfg(target_os = "windows")]
+            ds_poll_counters: crate::ds_swap_trace::enabled().then(Default::default),
             high_priority_event: None,
             enable_event_polling: true,
             backgrounded: false,
@@ -2126,6 +2298,7 @@ impl Window {
             device_orientation,
             controller_ctx,
             controllers: Vec::new(),
+            pad_feedback: pad_feedback::Feedback::new(),
             ds_held_touches: ds_held_inputs::HeldTouches::new(),
             dpad_state: DpadState {
                 left: false,
@@ -2144,6 +2317,7 @@ impl Window {
             ds_ui_key_held: std::collections::HashSet::new(),
             ds_ui_capture_previous: false,
             ds_test_pad: None,
+            ds_offline_sticks: HashMap::new(),
             key_stick: (0.0, 0.0),
             key_directions: ds_pc_input::HeldDirections::new(),
             pad_directions: ds_pc_input::HeldDirections::new(),
@@ -2158,6 +2332,7 @@ impl Window {
             ds_menu_pointer_tick: Instant::now(),
             ds_pointer_moved_at: None,
             mouse_left_button: ds_mouse_capture::LeftButton::default(),
+            ds_combat_input: ds_pc_combat_input::State::default(),
             ds_native_input_tick: Instant::now(),
             ds_diag_native_stick: None,
             ds_diag_native_look: (0.0,0.0),
@@ -2234,10 +2409,31 @@ impl Window {
             return;
         }
         let now = Instant::now();
-        // poll roughly twice per frame to try to avoid missing frames sometimes
+        #[cfg(target_os = "windows")]
+        {
+            let elapsed = now.duration_since(self.last_polled);
+            let frame = DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
+            if !self.ds_poll_cadence.poll(
+                elapsed,
+                frame,
+                crate::ds_perf_control::fps_limit(options.fps_limit),
+                self.ds_poll_native,
+            ) {
+                return;
+            }
+            if let Some(counters) = &mut self.ds_poll_counters {
+                if let Some((start, polls, covered, wall)) = counters.record(elapsed, frame) {
+                    echo!("[DSinputPoll] native={} start_frame={} end_frame={} polls={} covered={} wall_us={}",
+                        self.ds_poll_native, start, frame, polls, covered, wall);
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
         if now.duration_since(self.last_polled) < Duration::from_secs_f64(1.0 / 120.0) {
             return;
         }
+        #[cfg(target_os = "windows")]
+        let _poll_duration = crate::ds_swap_trace::phases::poll(now);
         self.last_polled = now;
         self.ds_poll_control_inbox();
 
@@ -2635,6 +2831,28 @@ impl Window {
                                 .push((at + k * gap, format!("tap {} {}", x, y)));
                         }
                     }
+                    "ui" => {
+                        if let Some(action)=text.split_whitespace().nth(1) {
+                            self.ds_push_ui_key(action);
+                        }
+                    }
+                    "pad" => {
+                        let mut it=text.split_whitespace();
+                        let _=it.next();
+                        if let (Some(button),Some(state))=(it.next(),it.next()) {
+                            if state=="down" || state=="up" {
+                                self.ds_test_pad_input(button,Some(state=="down"),None);
+                            }
+                        }
+                    }
+                    "mouse" => {
+                        let parts:Vec<_>=text.split_whitespace().collect();
+                        if parts.len()==4 && (parts[1]=="click" || parts[1]=="move") {
+                            if let (Ok(x),Ok(y))=(parts[2].parse::<f32>(),parts[3].parse::<f32>()) {
+                                self.ds_push_test_mouse(x,y,parts[1]=="click");
+                            }
+                        }
+                    }
                     other => log!("[DSscript] unknown action {:?} at frame {}", other, at),
                 }
             }
@@ -2721,6 +2939,13 @@ impl Window {
         if ui_capture&&!self.ds_ui_capture_previous {self.ds_cancel_inputs_for_ui();}
         if !ui_capture&&self.ds_ui_capture_previous {self.ds_reconcile_aim_after_ui();}
         self.ds_ui_capture_previous=ui_capture;
+        if ds_independent_combat_enabled()
+            && !ui_capture
+            && !self.ds_capture_suspended
+            && !self.ds_gamepad_cursor_mode
+        {
+            self.ds_rearm_combat_buttons();
+        }
         if ui_capture || self.ds_capture_suspended || self.ds_gamepad_cursor_mode || !ds_native_hud_enabled() {
             self.pad_weapons.clear();
         } else if let Some(command)=self.pad_weapons.tick(ds_weapon_ms()) {ds_queue_hud(command);}
@@ -2794,6 +3019,13 @@ impl Window {
                 }
             }
 
+            #[cfg(target_os = "windows")]
+            if matches!(event, E::KeyDown { keycode: Some(sdl2::keyboard::Keycode::F10), repeat: false, .. })
+                && !self.ds_capture_suspended && crate::ds_frame_dump::trigger()
+            {
+                continue;
+            }
+
             if !cfg!(target_os = "android") {
                 use ds_gamepad_bindings::InputMode;
                 let gamepad = matches!(event, E::ControllerButtonDown { .. } | E::ControllerButtonUp { .. } | E::ControllerAxisMotion { .. });
@@ -2806,6 +3038,7 @@ impl Window {
                 if ((gamepad || keyboard_mouse) && self.ds_capture_suspended && !test_pad)
                     || (!frontend_active && gamepad && ds_input_mode() == InputMode::Keyboard)
                     || (!frontend_active && keyboard_mouse && !diagnostic && ds_input_mode() == InputMode::Gamepad) { continue; }
+                self.pad_feedback.observe(&event, &mut self.controllers);
                 match event {
                     E::KeyDown{..}|E::MouseButtonDown{..}|E::MouseWheel{..}=>crate::ds_frontend_controller::note_input(true),
                     E::MouseMotion{xrel,yrel,..} if (frontend_active && (xrel != 0 || yrel != 0))
@@ -3120,12 +3353,13 @@ impl Window {
                     mouse_btn: MouseButton::Left,
                     ..
                 } => {
-                    let released = self.ds_mouse_capture.forced_off || self.ds_capture_suspended || self.ds_alt_released || self.ds_gamepad_cursor_mode;
-                    let gameplay = !released && !crate::ds_frontend_controller::capture_menu()
-                        && !crate::ds_frontend_controller::capture_scene_dialog()
-                        && (self.ds_mouse_capture.captured || DS_AIM_ACTIVE.load(std::sync::atomic::Ordering::Relaxed));
+                    let gameplay = self.ds_combat_mouse_owned();
                     match self.mouse_left_button.down((x as f32, y as f32), ds_aim_point(), gameplay) {
                         ds_mouse_capture::LeftPress::Fire((ax, ay)) => {
+                            if ds_independent_combat_enabled() {
+                                self.ds_record_combat_button(ds_pc_combat_input::Button::MouseLeft, true);
+                                continue;
+                            }
                             if ds_native_inputs() {
                                 DS_MOUSE_KINESIS_LAUNCH_REQUEST
                                     .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3159,6 +3393,10 @@ impl Window {
                 E::MouseButtonUp { x, y, mouse_btn: MouseButton::Left, .. } => {
                     match self.mouse_left_button.up() {
                         Some(ds_mouse_capture::LeftPress::Fire(point)) => {
+                            if ds_independent_combat_enabled() {
+                                self.ds_record_combat_button(ds_pc_combat_input::Button::MouseLeft, false);
+                                continue;
+                            }
                             if ds_native_inputs() {ds_fire_control::enqueue(ds_fire_control::Input::Release(ds_fire_control::Source::Mouse));continue;}
                             let coords = transform_input_coords(self, point, true);
                             Event::TouchesUp(HashMap::from([(FingerId::MouseFire, coords)]))
@@ -3171,6 +3409,18 @@ impl Window {
                         }
                         None => continue, // focus cancellation already released it
                     }
+                }
+                E::MouseButtonDown { mouse_btn: MouseButton::Middle, .. }
+                    if ds_independent_combat_enabled() && self.ds_combat_mouse_owned() =>
+                {
+                    self.ds_record_combat_button(ds_pc_combat_input::Button::MouseMiddle, true);
+                    continue;
+                }
+                E::MouseButtonUp { mouse_btn: MouseButton::Middle, .. }
+                    if ds_independent_combat_enabled() =>
+                {
+                    self.ds_record_combat_button(ds_pc_combat_input::Button::MouseMiddle, false);
+                    continue;
                 }
                 E::MouseButtonDown {
                     mouse_btn: MouseButton::Right,
@@ -3236,6 +3486,7 @@ impl Window {
                     continue;
                 }
                 E::ControllerDeviceRemoved { which, .. } => {
+                    self.ds_offline_sticks.remove(&which);
                     self.controller_removed(which);
                     continue;
                 }
@@ -3412,7 +3663,11 @@ impl Window {
                         use sdl2::controller::Button as B;
                         let direction=match button {B::DPadUp=>Some(0),B::DPadRight=>Some(1),B::DPadDown=>Some(2),B::DPadLeft=>Some(3),_=>None};
                         if let Some(direction)=direction {
-                            if let Some(command)=self.pad_weapons.update(direction,semantic_down,ds_weapon_ms()) {ds_queue_hud(command);}
+                            if let Some(command) = self.pad_weapons.update(direction, semantic_down, ds_weapon_ms()) {
+                                // Preserve the source of this one edge until the guest can check gravity.
+                                let chord = direction == 0 && ds_independent_combat_enabled() && self.ds_controller_lt_pressed();
+                                ds_queue_hud(if chord { ds_hud_commands::HudCommand::AimUp } else { command });
+                            }
                             continue;
                         }
                     }
@@ -3423,8 +3678,12 @@ impl Window {
                         let handled = match button {
                             crate::options::Button::A => {
                                 if semantic_down {
-                                    crate::window::DS_EKEY_INTERACT
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                    let interact = if ds_independent_combat_enabled() {
+                                        &DS_PAD_INTERACT
+                                    } else {
+                                        &DS_EKEY_INTERACT
+                                    };
+                                    interact.store(true, std::sync::atomic::Ordering::Relaxed);
                                     echo!("[DSpad] A -> interact/QTE");
                                 }
                                 true
@@ -3457,13 +3716,22 @@ impl Window {
                             }
                             crate::options::Button::LeftShoulder => {
                                 if semantic_down {
-                                    crate::window::DS_CONTEXT_COMBAT_REQUEST
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                    echo!("[DSpad] LB -> melee/stomp by HUD selection");
+                                    if ds_independent_combat_enabled() {
+                                        DS_PAD_SHOULDER.store(true, std::sync::atomic::Ordering::Relaxed);
+                                        echo!("[DSpad] LB -> prompt / interact / saw");
+                                    } else {
+                                        DS_CONTEXT_COMBAT_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+                                        echo!("[DSpad] LB -> melee/stomp by HUD selection");
+                                    }
                                 }
                                 true
                             }
                             crate::options::Button::RightShoulder => {
+                                if ds_independent_combat_enabled() {
+                                    self.controller_rb_down = semantic_down;
+                                    self.ds_record_combat_button(ds_pc_combat_input::Button::Primary, semantic_down);
+                                    continue;
+                                }
                                 use ds_fire_control::{Input,Source};
                                 if ds_pad_mode_toggle() {
                                     if semantic_down {ds_fire_control::enqueue(Input::Toggle);echo!("[DSpad] RB -> select mode only");}
@@ -3796,7 +4064,39 @@ impl Window {
                         continue;
                     }
                 }
-                E::ControllerAxisMotion { axis, value, .. } => {
+                E::ControllerAxisMotion { which, axis, value, .. } => {
+                    use sdl2::controller::Axis;
+                    if cfg!(target_os = "windows") && matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) {
+                        let menu = crate::ds_frontend_controller::offline_store_owns_triggers();
+                        if (menu || self.ds_offline_sticks.contains_key(&which))
+                            && self.ds_offline_sticks.entry(which).or_default()
+                                .blocks_trigger(axis == Axis::TriggerRight, value, menu)
+                        {
+                            if self.controller_rt_down || self.controller_rb_down {
+                                DS_FIRE_RELEASE_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            self.controller_lt_physical_down = false;
+                            self.controller_lt_down = false;
+                            self.controller_rt_down = false;
+                            self.controller_rb_down = false;
+                            self.ds_aim_active = false;
+                            crate::window::DS_AIM_REQUEST.store(0, std::sync::atomic::Ordering::Relaxed);
+                            DS_CONTROLLER_LT_HELD.store(false, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                    if cfg!(target_os = "windows") && matches!(axis, Axis::LeftX | Axis::LeftY)
+                        && (self.ds_offline_sticks.contains_key(&which)
+                            || crate::frameworks::store_kit::pc_offline_preview_requested())
+                    {
+                        let menu = crate::ds_frontend_controller::capture_menu()
+                            && crate::ds_offline_station::view().is_some();
+                        let stick = self.ds_offline_sticks.entry(which).or_default();
+                        if let Some(action) = stick.update(axis == Axis::LeftY, value, menu) {
+                            crate::ds_frontend_controller::queue_menu_action(action);
+                        }
+                        if menu || stick.owns_stick() { continue; }
+                    }
                     let scene_dialog = crate::ds_frontend_controller::capture_scene_dialog();
                     controller_updated = true;
                     let norm = (value as f32 / 32768.0).clamp(-1.0, 1.0);
@@ -3867,6 +4167,14 @@ impl Window {
                     if scene_dialog { continue; }
                     if axis == sdl2::controller::Axis::TriggerRight {
                         if self.ds_gamepad_cursor_mode {
+                            continue;
+                        }
+                        if ds_independent_combat_enabled() {
+                            if value > 16000 || value < 6000 {
+                                let down = value > 16000;
+                                self.controller_rt_down = down;
+                                self.ds_record_combat_button(ds_pc_combat_input::Button::TriggerRight, down);
+                            }
                             continue;
                         }
                         if value > 16000 && !self.controller_rt_down {
@@ -4534,6 +4842,31 @@ impl Window {
         echo!("[DStestpad] {} down={:?} axis={:?} result={:?}",name,down,axis,result);
     }
 
+    /// Test-only: push a controller button event through the same SDL queue the
+    /// real gamepad path consumes. Virtual joystick button changes may not be
+    /// promoted to controller events when no physical controller is opened.
+    fn ds_push_test_pad_event(&mut self,name:&str,down:bool) {
+        if !ds_background_test(){echo!("[DScontrol] pad-event rejected: explicit hidden inbox mode required");return;}
+        if self.ds_test_pad.is_none(){
+            sdl2::hint::set("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS","1");
+            match ds_test_pad::TestPad::attach(){Ok(pad)=>{echo!("[DStestpad] attached instance={}",pad.instance);self.ds_test_pad=Some(pad);},Err(e)=>{echo!("[DStestpad] attach failed: {}",e);return;}}
+        }
+        use sdl2::controller::Button as B;
+        let button=match name {"A"=>B::A,"B"=>B::B,"X"=>B::X,"Y"=>B::Y,
+            "LB"=>B::LeftShoulder,"RB"=>B::RightShoulder,"START"=>B::Start,"BACK"=>B::Back,
+            "LS"=>B::LeftStick,"RS"=>B::RightStick,"UP"=>B::DPadUp,"RIGHT"=>B::DPadRight,
+            "DOWN"=>B::DPadDown,"LEFT"=>B::DPadLeft,_=>return};
+        let which=self.ds_test_pad.as_ref().map(|pad|pad.instance).unwrap_or(0);
+        let timestamp=unsafe{sdl2_sys::SDL_GetTicks()};
+        let event=if down{
+            sdl2::event::Event::ControllerButtonDown{timestamp,which,button}
+        }else{
+            sdl2::event::Event::ControllerButtonUp{timestamp,which,button}
+        };
+        if let Err(error)=self._sdl_ctx.event().and_then(|events|events.push_event(event)){echo!("[DScontrol] pad-event enqueue failed: {}",error);}
+        echo!("[DStestpad] event {} down={} which={}",name,down,which);
+    }
+
     /// Pop an event from the queue (in FIFO order, except for high priority
     /// events)
     /// Queue one DS-script action at the current frame (used by the E key to
@@ -4558,9 +4891,31 @@ impl Window {
     }
 
     pub fn pop_event(&mut self) -> Option<Event> {
-        let event = self.high_priority_event
-            .take()
-            .or_else(|| self.event_queue.pop_front());
+        let event = loop {
+            let Some(mut event) = self.high_priority_event.take().or_else(|| self.event_queue.pop_front()) else {
+                break None;
+            };
+            if !crate::ds_offline_station::filter_touch(&mut event, |(mut x, mut y)| {
+                let (width, height) = self.size_unrotated_unscaled();
+                if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_X_OFFSET") {
+                    x -= offset.parse::<f32>().unwrap_or(0.);
+                }
+                if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_Y_OFFSET") {
+                    y -= offset.parse::<f32>().unwrap_or(0.);
+                }
+                let point = [x / width as f32 - 0.5, y / height as f32 - 0.5];
+                let [x, y] = if std::env::var_os("TOUCHHLE_DISABLE_PRESENT_ROTATION").is_some()
+                    || std::env::var_os("TOUCHHLE_DISABLE_TOUCH_ROTATION").is_some()
+                {
+                    point
+                } else {
+                    self.rotation_matrix().transform(point)
+                };
+                ((x + 0.5) * 480., (y + 0.5) * 320.)
+            }) {
+                break Some(event);
+            }
+        };
         match &event {
             Some(Event::TouchesDown(touches)) => self.ds_held_touches.down(touches),
             Some(Event::TouchesMove(touches)) => self.ds_held_touches.moved(touches),
@@ -4572,6 +4927,7 @@ impl Window {
 
     /// Cancel queued synthetic work and release touches already sent to UIKit.
     pub(crate) fn ds_cancel_inputs(&mut self) {
+        crate::ds_offline_station::cancel_pending_input();
         self.ds_script.clear();
         self.event_queue.retain(|event| !matches!(event, Event::TouchesDown(_) | Event::TouchesMove(_) | Event::TouchesUp(_) | Event::TouchesCancelled(_)));
         // Keep these tracked until TouchesUp is delivered: a second cancellation
@@ -4601,6 +4957,7 @@ impl Window {
         self.ds_e_held = false;
         self.ds_space_held=false;
         ds_fire_control::enqueue(ds_fire_control::Input::Cancel);
+        self.ds_cancel_combat_buttons();
         self.ds_ui_key_held.clear();
         self.mouse_left_button.cancel();
         self.ds_diag_native_stick=None;
@@ -4615,6 +4972,8 @@ impl Window {
         DS_FIRE_RELEASE_REQUEST.store(true, Relaxed);
         DS_FIRE_MODE_REQUEST.store(0, Relaxed);
         DS_CONTEXT_COMBAT_REQUEST.store(false, Relaxed);
+        DS_PAD_INTERACT.store(false, Relaxed);
+        DS_PAD_SHOULDER.store(false, Relaxed);
         DS_HUD_COMMANDS.lock().unwrap().clear();
         crate::ds_frontend_controller::cancel_loading_input();
         for flag in [&DS_EKEY_INTERACT, &DS_FKEY_KINESIS, &DS_RT_KINESIS_LAUNCH_REQUEST, &DS_MOUSE_KINESIS_LAUNCH_REQUEST, &DS_DEATH_CANCEL_REQUEST, &DS_CKEY_STASIS, &DS_RKEY_RELOAD, &DS_XKEY_ROTATE, &DS_LOCATOR_REQUEST, &DS_QUICK_TURN_REQUEST] { flag.store(false, Relaxed); }
@@ -5048,7 +5407,7 @@ impl Window {
                 return Some((x, y, self.ds_menu_pointer_pad_down));
             }
         }
-        if let Some(point) = crate::ds_frontend_controller::menu_cursor() {
+        if let Some(point) = crate::ds_frontend_controller::menu_display_cursor() {
             // Native PC input uses the real Windows pointer for mouse/keyboard
             // menu navigation. Returning the focused native button here
             // unconditionally hid the OS cursor on the initial page until a
@@ -5288,19 +5647,46 @@ impl Window {
         }
 
         let gl_ctx = self.window.gl_create_context()?;
-        // `TOUCHHLE_DS_VSYNC=0`: present immediately instead of waiting for the
-        // display refresh. On a high-refresh monitor this lifts the emulator's
-        // frame rate ceiling (the guest still runs its own logic cadence, but
-        // presentation - and therefore the frame counter - is no longer tied to
-        // 60 Hz). Default keeps the upstream vsync behaviour.
-        if std::env::var("TOUCHHLE_DS_VSYNC")
-            .map(|v| v.trim() == "0")
-            .unwrap_or(false)
-        {
+        // Request an immediate swap independently of the guest's frame cap.
+        // The driver and compositor can still constrain visible delivery.
+        let immediate_swap_requested = std::env::var("TOUCHHLE_DS_VSYNC")
+            .is_ok_and(|value| value.trim() == "0");
+        // Preserve explicit driver overrides and the ordinary Unlimited
+        // option. A numeric cap above this window's actual Hz needs immediate
+        // swaps, otherwise SDL silently caps e.g. the 240 preset to 160.
+        #[cfg(target_os = "windows")]
+        let immediate_swap_requested = immediate_swap_requested || {
+            let target = std::env::var("TOUCHHLE_DS_PC_FIXED_FPS").ok()
+                .and_then(|s| s.parse::<i32>().ok());
+            std::env::var_os("TOUCHHLE_DS_VSYNC").is_none()
+                && target.is_some_and(|fps| fps >= 120 && self.window.display_index().ok()
+                    .and_then(|index| self.video_ctx.current_display_mode(index).ok())
+                    .is_some_and(|m| m.refresh_rate > 1 && fps > m.refresh_rate))
+        };
+        if immediate_swap_requested {
             match self.video_ctx.gl_set_swap_interval(0) {
                 Ok(()) => log!("[DSvsync] swap interval 0 (vsync off)"),
                 Err(e) => log!("[DSvsync] could not disable vsync: {}", e),
             }
+        }
+
+        #[cfg(target_os = "windows")]
+        if crate::ds_perf::enabled() || crate::ds_swap_trace::enabled() {
+            let display = self.window.display_index().ok();
+            let refresh_hz = display.and_then(|index| {
+                self.video_ctx
+                    .current_display_mode(index)
+                    .ok()
+                    .map(|mode| mode.refresh_rate)
+                    .filter(|hz| *hz > 0)
+            });
+            // Preserve the raw value. The SDL wrapper only accepts -1, 0, and 1.
+            let interval = unsafe { sdl2::sys::SDL_GL_GetSwapInterval() };
+            let requested = if immediate_swap_requested { "0" } else { "driver-default" };
+            log!(
+                "[DSvsync] requested={} sdl_reported_interval={} sdl_display={:?} sdl_display_hz={:?}",
+                requested, interval, display, refresh_hz
+            );
         }
 
         Ok(GLContext(gl_ctx))
@@ -5429,7 +5815,7 @@ impl Window {
 
     /// Swap front-buffer and back-buffer so the result of OpenGL rendering is
     /// presented.
-    pub fn swap_window(&self) {
+    pub(crate) fn swap_window(&self, source: crate::ds_swap_trace::Source) {
         // Frame-rate cap (`TOUCHHLE_DS_FPS_CAP`): sleep until the frame budget
         // has elapsed, so a fast machine does not spin the guest at hundreds of
         // frames per second. Unset = no sleep at all (previous behaviour), which
@@ -5457,7 +5843,8 @@ impl Window {
                 }
             }
         }
-        self.window.gl_swap_window();
+        let _timing = crate::ds_perf::Timer::new(crate::ds_perf::Stage::HostSwap);
+        crate::ds_swap_trace::measure(source, || self.window.gl_swap_window());
     }
 
     /// Consider the emulated device to be rotated to a particular orientation.
@@ -5468,6 +5855,11 @@ impl Window {
     pub fn rotate_device(&mut self, new_orientation: DeviceOrientation) {
         if !self.on_main_stack {
             log!("Warning: rotate_device called off main stack, skipping");
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if crate::ds_arbitrary_aspect::portrait_locked() && new_orientation != DeviceOrientation::Portrait {
+            log_once!("[DSportrait] retaining the selected portrait viewport");
             return;
         }
         if new_orientation == self.device_orientation {

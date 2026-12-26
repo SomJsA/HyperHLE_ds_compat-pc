@@ -10,6 +10,29 @@ class PcRenderResolutionTest
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
     static object Call(object owner, string name, params object[] args) { return owner.GetType().GetMethod(name, Instance).Invoke(owner, args); }
     static object Field(object owner, string name) { return owner.GetType().GetField(name, Instance).GetValue(owner); }
+    static void CheckResolution(Form form, string mode, int scale, string output, int w, int h, int? reference, bool follow)
+    {
+        object[] args = { null, 0, false };
+        Call(form, "ResolveResolution", args);
+        Check((string)args[0] == output && (int)args[1] == scale && (bool)args[2] == follow,
+            "Unexpected launch resolution for " + mode + " " + output + " " + args[1] + "x");
+        object[] diagArgs = { null, 0 };
+        object diag = Call(form, "RenderResolutionDiagnostic", diagArgs);
+        Func<string,object> read = key => diag.GetType().GetProperty(key).GetValue(diag, null);
+        Check((int)diagArgs[1] == scale && (string)diagArgs[0] == output && (string)read("mode") == mode,
+            "Diagnostic mode/scale/output differs from launch");
+        Check((int?)read("reference_height") == reference && (int)read("requested_internal_width") == w &&
+              (int)read("requested_internal_height") == h && (bool)read("follow_output") == (follow && output != null),
+              "Incorrect diagnostic display extent for " + mode + " " + output);
+        string expected = w + " × " + h;
+        string summary = ((Label)Field(form, "renderResolutionSummary")).Text;
+        Check(summary.Contains(expected) && (output == null || summary.Contains(output.Replace("x"," × "))),
+            "Resolution summary differs from launch: " + summary + ", expected " + expected);
+        foreach (string name in new[] {"Native", "Smart", "Custom"})
+            Check(((RadioButton)Field(form,"mode"+name)).Checked == (name.ToLowerInvariant()==mode), "Stale mode button " + name);
+        Check(((ComboBox)Field(form,"scaleHack")).Enabled == (mode=="custom") &&
+              ((CheckBox)Field(form,"customFollowOutput")).Enabled == (mode=="custom"), "Stale mode controls");
+    }
     [STAThread] static void Main(string[] args)
     {
         try { Run(args); }
@@ -43,58 +66,107 @@ class PcRenderResolutionTest
             bool rejected=false;try {guestCalc.Invoke(null,bad);}catch(TargetInvocationException){rejected=true;}
             Check(rejected,"Invalid legacy guest dimensions accepted");
         }
-        string ini=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"DeadSpace-Launcher.ini");
-        Check(File.Exists(ini),"Isolated legacy INI must exist before constructing form; never touch user documents");
+        string root=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[1])), "resolution-"+Guid.NewGuid().ToString("N"));
+        string package=Path.Combine(root,"package"), docs=Path.Combine(root,"documents");
+        Directory.CreateDirectory(package); Directory.CreateDirectory(docs);
         var type=assembly.GetType("DeadSpaceBootstrap.LauncherForm",true);
+        var hw=assembly.GetType("DeadSpaceBootstrap.DisplayHardware",true);
+        var hardware=Activator.CreateInstance(hw,true);
+        Action<int,int> screen = (w,h) => {
+            hw.GetField("Width",Instance).SetValue(hardware,w);
+            hw.GetField("Height",Instance).SetValue(hardware,h);
+        };
+        screen(3840,2160);
         Application.EnableVisualStyles();
-        using(var form=(Form)Activator.CreateInstance(type,true)) {
-            var hardware=Field(form,"detectedHardware");
-            var hf=BindingFlags.NonPublic|BindingFlags.Instance;
-            hardware.GetType().GetField("Width",hf).SetValue(hardware,3840);
-            hardware.GetType().GetField("Height",hf).SetValue(hardware,2160);
-            Check(((ComboBox)Field(form,"msaaSamples")).SelectedIndex==2&&((ComboBox)Field(form,"anisotropy")).SelectedIndex==1&&((RadioButton)Field(form,"texture4x")).Checked&&((CheckBox)Field(form,"hdTextures")).Checked,"Fresh PC defaults must all be4x");
-            var scale=(ComboBox)Field(form,"scaleHack");var output=(ComboBox)Field(form,"displayResolution");
-            var summary=(Label)Field(form,"renderResolutionSummary");var quality=(ComboBox)Field(form,"qualityPreset");
-            output.SelectedItem="自动（主屏分辨率）";quality.SelectedIndex=2;Call(form,"RefreshRenderResolutionSummary");
-            Check((int)Call(form,"SelectedRenderScale")==8,"4K screen matching is not8x");
-            Check(summary.Text.Contains("3840 × 2560")&&summary.Text.Contains("3840 × 2160"),"Resolved internal/output dimensions missing");
-            Check(summary.Parent==(Panel)((List<Panel>)Field(form,"pages"))[0] && summary.Top==96 && summary.Height>=50,"Resolution result hidden in advanced controls");
-            Check(scale.Width>=300&&scale.DropDownWidth>=400,"Resolution combo collapsed");
-            var diagnostic=Call(form,"RenderResolutionDiagnostic");
-            Check((int)diagnostic.GetType().GetProperty("reference_height").GetValue(diagnostic,null)==2160,"Diagnostic reference height wrong");
-            Check((int)diagnostic.GetType().GetProperty("requested_internal_width").GetValue(diagnostic,null)==3840,"Diagnostic dimensions wrong");
+        using(var form=(Form)Activator.CreateInstance(type,Instance,null,new object[]{package,docs,hardware},null)) {
+            string ini=(string)Field(form,"iniPath");
+            Check(ini.StartsWith(docs+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase) && File.Exists(ini),
+                "Fresh settings not isolated in the fixture");
+            Check(((ComboBox)Field(form,"msaaSamples")).SelectedIndex==2 && ((ComboBox)Field(form,"anisotropy")).SelectedIndex==1
+                && ((RadioButton)Field(form,"texture4x")).Checked && ((CheckBox)Field(form,"hdTextures")).Checked,
+                "Fresh PC defaults must all be 4x");
+            var scale=(ComboBox)Field(form,"scaleHack");
+            var output=(ComboBox)Field(form,"displayResolution");
+            var summary=(Label)Field(form,"renderResolutionSummary");
+            var pages=(List<Panel>)Field(form,"pages");
+            var page=scale.Parent as Panel;
+            Check(page!=null && pages.Contains(page) && page==summary.Parent && page==output.Parent, "Resolution controls not on graphics page");
+            Check(summary.Bottom<=scale.Top && summary.Height>=50 && scale.Width>=300 && scale.DropDownWidth>=400, "Hidden or clipped resolution controls");
+            var smartButton=(RadioButton)Field(form,"modeSmart");
+            var nativeButton=(RadioButton)Field(form,"modeNative");
+            var customButton=(RadioButton)Field(form,"modeCustom");
+            var followOutput=(CheckBox)Field(form,"customFollowOutput");
+            Check(smartButton.Top==nativeButton.Top && nativeButton.Top==customButton.Top
+                && smartButton.Right<=nativeButton.Left && nativeButton.Right<=customButton.Left
+                && customButton.Right<=page.AutoScrollMinSize.Width && customButton.Bottom<=followOutput.Top
+                && followOutput.Bottom<=summary.Top, "Preset row is clipped, misplaced or overlaps its preview");
+            CheckResolution(form,"smart",8,"3840x2160",3840,2560,2160,false);
+            // A display-only profile stub is sufficient: no game or real data is loaded.
+            var profileField=type.GetField("resourceProfile", Instance);
+            var profile=Activator.CreateInstance(profileField.FieldType,true);
+            profile.GetType().GetField("Id",Instance).SetValue(profile,"current");
+            profileField.SetValue(form,profile);
+            Call(form,"ApplyResourceResolutionOptions");
+            Call(form,"RefreshRenderResolutionSummary");
+            CheckResolution(form,"smart",8,"3840x2160",4552,2560,2160,true);
             output.SelectedItem="1920 × 1080";
-            Check((int)Call(form,"SelectedRenderScale")==8&&summary.Text.Contains("1920 × 1080"),"Output choice changed physical-screen internal resolution");
-            for(int preset=0;preset<4;preset++){quality.SelectedIndex=preset;Check((int)Call(form,"SelectedRenderScale")==8,"Quality changed automatic internal resolution");}
-            ((CheckBox)Field(form,"hdTextures")).Checked=true;((RadioButton)Field(form,"texture4x")).Checked=true;
-            quality.SelectedIndex=2;
-            Check(scale.Parent==summary.Parent,"Internal resolution remains inside advanced quality group");
-            output.SelectedItem="自动（主屏分辨率）";Call(form,"SaveSettings");
-            Check(File.ReadAllText(ini).Contains("scale=屏幕匹配（启动时识别）"),"Persisted calculated8x instead of automatic policy");
-            hardware.GetType().GetField("Height",hf).SetValue(hardware,1440);Call(form,"LoadSettings");
-            Check((int)Call(form,"SelectedRenderScale")==6,"Reload did not recompute1440p to6x");
-            Call(form,"SelectRenderScale",3);Call(form,"SaveSettings");Call(form,"LoadSettings");
-            Check((int)Call(form,"SelectedRenderScale")==3&&Convert.ToString(scale.SelectedItem).StartsWith("3x 清晰（"),"Existing manual3x changed");
-            for(int preset=0;preset<4;preset++){quality.SelectedIndex=preset;Check((int)Call(form,"SelectedRenderScale")==3,"Quality changed manual internal resolution");}
-            Check(summary.Text.Contains("1440 × 960")&&summary.Text.Contains("手动"),"Manual actual size missing");
-            hardware.GetType().GetField("Width",hf).SetValue(hardware,0);hardware.GetType().GetField("Height",hf).SetValue(hardware,0);
-            output.SelectedItem="跟随内部";Call(form,"RenderResolutionDiagnostic");
-            scale.SelectedItem="屏幕匹配（启动时识别）";
+            CheckResolution(form,"smart",4,"1920x1080",2276,1280,1080,true);
+            ((ComboBox)Field(form,"msaaSamples")).SelectedIndex=0;
+            ((ComboBox)Field(form,"anisotropy")).SelectedIndex=0;
+            ((CheckBox)Field(form,"hdTextures")).Checked=false;
+            CheckResolution(form,"smart",4,"1920x1080",2276,1280,1080,true);
+            ((RadioButton)Field(form,"modeNative")).Checked=true;
+            CheckResolution(form,"native",1,"1920x1080",480,320,null,false);
+            Call(form,"SaveSettings");
+            ((RadioButton)Field(form,"modeCustom")).Checked=true;
+            Call(form,"LoadSettings");
+            CheckResolution(form,"native",1,"1920x1080",480,320,null,false);
+
+            ((RadioButton)Field(form,"modeCustom")).Checked=true;
+            scale.SelectedIndex=0;
+            CheckResolution(form,"custom",8,"1920x1080",3840,2560,2160,false);
+            Call(form,"SaveSettings");
+            Check(File.ReadAllText(ini).Contains("scale_id=0"),"Automatic policy was replaced by computed scale");
+            screen(2560,1440);
+            Call(form,"LoadSettings");
+            CheckResolution(form,"custom",6,"1920x1080",2880,1920,1440,false);
+            Call(form,"SelectRenderScale",3);
+            var aspect=(CheckBox)Field(form,"customFollowOutput");
+            aspect.Checked=true;
+            Call(form,"SaveSettings");
+            aspect.Checked=false; ((RadioButton)Field(form,"modeSmart")).Checked=true;
+            Call(form,"LoadSettings");
+            Check(aspect.Checked,"Saved custom aspect checkbox not restored");
+            CheckResolution(form,"custom",3,"1920x1080",1707,960,null,true);
+            ((ComboBox)Field(form,"msaaSamples")).SelectedIndex=2;
+            ((CheckBox)Field(form,"hdTextures")).Checked=true;
+            CheckResolution(form,"custom",3,"1920x1080",1707,960,null,true);
+            aspect.Checked=false;
+            screen(0,0); output.SelectedIndex=0;
+            CheckResolution(form,"custom",3,null,1440,960,null,false);
+            scale.SelectedIndex=0;
             bool unknown=false;try{Call(form,"SelectedRenderScale");}catch(TargetInvocationException e){unknown=e.InnerException is InvalidOperationException;}
             Check(unknown,"Unknown screen silently assigned fake native resolution");
-            output.SelectedItem="1920 × 1080";Check((int)Call(form,"SelectedRenderScale")==4,"Explicit output must work when hardware height unknown");
-            hardware.GetType().GetField("Width",hf).SetValue(hardware,3840);hardware.GetType().GetField("Height",hf).SetValue(hardware,2160);
-            output.SelectedItem="自动（主屏分辨率）";quality.SelectedIndex=2;Call(form,"RefreshRenderResolutionSummary");
-            typeof(Control).GetMethod("SetState",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(form,new object[]{2,true});
-            form.CreateControl();Call(form,"SelectPage",0);
-            foreach(Control button in summary.Parent.Controls) if(button is Button && button.Top<90)
-                foreach(Control label in summary.Parent.Controls) if(label is Label && label.Top<60)
-                    Check(!button.Bounds.IntersectsWith(label.Bounds),"Hardware review button is covered by page heading");
-            foreach(Control control in summary.Parent.Controls)
-                if(control!=summary&&control.Top>=96&&Convert.ToString(control.Tag)!="advanced-content")
-                    Check(!control.Bounds.IntersectsWith(summary.Bounds),"Native resolution readout overlaps "+control.GetType().Name);
+            output.SelectedItem="1920 × 1080";
+            CheckResolution(form,"custom",4,"1920x1080",1920,1280,1080,false);
+            screen(3840,2160);
+            Call(form,"ApplyDefaults");
+            CheckResolution(form,"smart",8,"3840x2160",4552,2560,2160,true);
+            Check(!aspect.Checked,"Defaults retained custom aspect state");
+
+            typeof(Control).GetMethod("SetState",Instance).Invoke(form,new object[]{2,true});
+            form.CreateControl();Call(form,"SelectPage",pages.IndexOf(page));
+            foreach(Control button in page.Controls) if(button is Button && button.Top<summary.Top)
+                foreach(Control label in page.Controls) if(label is Label && label.Top<summary.Top)
+                    Check(!button.Bounds.IntersectsWith(label.Bounds),"Hardware review button covers heading");
+            foreach(Control control in page.Controls)
+                if(control!=summary && control.Visible)
+                    Check(!control.Bounds.IntersectsWith(summary.Bounds),"Resolution readout overlaps "+control.Text);
+            Control slider=(Control)Field(form,"safeBlackGray");
+            foreach(Control control in page.Controls)
+                if(control!=slider && control.Visible) Check(!control.Bounds.IntersectsWith(slider.Bounds),"Gray slider overlaps "+control.Text);
             using(var bitmap=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(args[1]);}
         }
-        Console.WriteLine("PASS explicit1080p4x-1440p6x-2160p8x / physical-screen independent of output / all presets preserve auto+manual resolution / default textures-MSAA-AF4x / basic visible internal-output controls / diagnostics / saved policy recompute / old manual / unknown-screen fallback / hidden layout");
+        Console.WriteLine("PASS physical and legacy policies, all three resolution modes, scaled full-aspect diagnostics, config reload/reset, unknown display, hidden layout");
     }
 }

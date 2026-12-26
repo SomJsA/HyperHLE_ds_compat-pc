@@ -72,10 +72,10 @@ extern "C" uint32_t touchHLE_pc_transform_multiply(float *dst, const float *a,
 
 // Synchronous read-only strided views; Rust validates every span/active index
 // and ordinary input bit pattern first. Output is independent of all inputs.
-extern "C" uint32_t touchHLE_pc_skin_positions_strided(float *dst,
+extern "C" uint32_t touchHLE_pc_skin_vectors_strided_le(uint8_t *dst,
     const uint8_t *pos, uint32_t pos_stride, const uint8_t *wgt,
     uint32_t wgt_stride, const int8_t *idx, uint32_t idx_stride,
-    const uint8_t *mat, uint32_t count) {
+    const uint8_t *mat, uint32_t count, uint32_t normal) {
   const uint32_t saved = _mm_getcsr();
   _mm_setcsr(0x9fc0);
   for (uint32_t i = 0; i < count; ++i) {
@@ -95,17 +95,24 @@ extern "C" uint32_t touchHLE_pc_skin_positions_strided(float *dst,
       __m128 m0, m1, m2, m3;
       // Byte input alignment need not satisfy float/SIMD alignment.
       std::memcpy(&m0, m, 16); std::memcpy(&m1, m+16, 16);
-      std::memcpy(&m2, m+32, 16); std::memcpy(&m3, m+48, 16);
+      std::memcpy(&m2, m+32, 16);
       __m128 v = _mm_mul_ps(m0, px);
       v = _mm_add_ps(v, _mm_mul_ps(m1, py));
       v = _mm_add_ps(v, _mm_mul_ps(m2, pz));
-      v = _mm_add_ps(v, m3);
+      // The normal kernel omits the translation column entirely. Even
+      // adding a zero vector would not preserve negative zero.
+      if (!normal) {
+        std::memcpy(&m3, m+48, 16);
+        v = _mm_add_ps(v, m3);
+      }
       const __m128 weighted = _mm_mul_ps(v, _mm_set1_ps(w));
       result = b ? _mm_add_ps(result, weighted) : weighted;
     }
     float four[4];
     _mm_storeu_ps(four, result);
-    std::memcpy(dst+3*i, four, 12);
+    // Win64 and the guest share little-endian IEEE 754 binary32.
+    // The byte scratch buffer needs no alignment and never aliases inputs.
+    std::memcpy(dst+12*i, four, 12);
   }
   const uint32_t status = _mm_getcsr() & 0x3f;
   _mm_setcsr(saved);

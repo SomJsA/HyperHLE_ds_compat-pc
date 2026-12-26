@@ -98,14 +98,15 @@ def main() -> int:
     shutil.copy2(args.diagnostic_map.resolve(), output / "Game/diagnostic-map.json")
     readme = output / "Docs/INSTALLER-README.txt"
     readme.write_text(
-        f"DEAD SPACE MOBILE PC installation payload - {release_date}-{release_label}\n\n"
+        f"DeadSpaceMobile-Restored installation payload - {release_date}-{release_label}\n\n"
         "This directory is embedded inside the installation EXE. It is not a\n"
         "user-facing floating package.\n\n"
         "Program files default to %LOCALAPPDATA%\\Programs\\DeadSpaceLegacy.\n"
         "Game data default to %LOCALAPPDATA%\\DeadSpaceLegacy\\GameData.\n"
         "Documents stores launcher configuration and the original three save slots.\n\n"
-        "For a first installation, select your original IPA or a matching\n"
-        "vandal.marker. The installer opens the marker read-only. An existing installation\n"
+        "Select your original IPA, vandal.marker, or this project's iOS DATA IPA\n"
+        "or Android DATA/HD APK. Mobile packages supply the original game only.\n"
+        "The installer opens the marker read-only. An existing installation\n"
         "can be upgraded or downgraded using only the new installer EXE;\n"
         "program updates preserve GameData and Documents.\n\n"
         "The multilingual HD text component, fonts and overlay style are part\n"
@@ -130,6 +131,7 @@ def main() -> int:
     replacements = {
         "ipa": "",
         "texture_scale": "4",
+        "supersample": "100",
         "texture_root_2": "",
         "texture_root_4": "",
         "texture_root_6": "",
@@ -177,6 +179,8 @@ def main() -> int:
             "src/gles/ds_fog_scope.rs",
             "src/ds_shader_projection.rs",
             "src/environment.rs",
+            "src/environment/ds_stall.rs",
+            "src/libc/semaphore.rs",
             "src/frameworks/opengles.rs",
             "src/lib.rs",
             "src/gles/gles2_native.rs",
@@ -244,6 +248,7 @@ def main() -> int:
         build_info.pop(sibling_key, None)
     build_info.update(
         native_build_head=native_commit,
+        native_binary_reused=native_commit != args.implementation_commit,
         native_source_provenance="Staged runtime and PDB from the supplied implementation commit.",
         installer_implementation_commit=args.implementation_commit,
         native_pdb_sha256=sha(output / "Game/touchHLE.pdb"),
@@ -272,7 +277,16 @@ def main() -> int:
     )
     write_json(build_info_path, build_info)
 
+    # The donor supplies assets only. Replace its native build, symbols and
+    # installer provenance together so diagnostics match the actual payload.
+    for sibling_key in ("native_pdb_guid", "native_pdb_age"):
+        manifest.pop(sibling_key, None)
     manifest.update(
+        native_build_head=build_info["native_build_head"],
+        native_binary_reused=build_info["native_binary_reused"],
+        native_source_provenance=build_info["native_source_provenance"],
+        native_pdb_sha256=build_info["native_pdb_sha256"],
+        installer_implementation_commit=build_info["installer_implementation_commit"],
         implementation_commit=args.implementation_commit,
         native_implementation_commit=native_commit,
         launcher_implementation_commit=args.implementation_commit,

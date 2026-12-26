@@ -35,8 +35,11 @@ mod ds_savestate;
 mod ds_texid;
 mod ds_texture_mips;
 mod ds_chapter_overlay;
+mod ds_chapter_paging;
+mod ds_native_dialogue;
 mod ds_overlay_profile;
 mod ds_frontend_controller;
+mod ds_frontend_layout;
 mod ds_frontend_profile;
 mod ds_station_profile;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -46,6 +49,7 @@ mod ds_registration;
 mod ds_font_roles;
 mod ds_frontend_trace;
 mod ds_game_clock;
+mod ds_swap_trace;
 mod ds_shader_opening_fog;
 mod ds_shader_projection;
 mod ds_arbitrary_aspect;
@@ -55,6 +59,7 @@ mod ds_pointer;
 mod ds_subtitle_overlay;
 mod ds_objective_overlay;
 mod ds_host_overlay;
+mod ds_offline_station;
 mod ds_overlay_language;
 mod ds_text_presentation;
 mod ds_caption_layout;
@@ -65,6 +70,8 @@ mod ds_tutorial_prompts;
 mod ds_qte_overlay;
 mod ds_perf;
 mod ds_perf_control;
+#[cfg(target_os = "windows")]
+mod ds_frame_dump;
 mod ds_msaa;
 mod ds_monitor;
 mod dyld;
@@ -93,6 +100,8 @@ mod ds_pc_keyframe_cache;
 mod ds_pc_skin_shadow;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod ds_pc_jit_prewarm;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod ds_pc_chapter_load;
 mod ds_stutter_probe;
 mod ds_player_action_cache;
 /// Bounded best-effort flush on process teardown, never on a normal frame.
@@ -510,8 +519,6 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
                 ),
                 ("TOUCHHLE_DS_TEX_UPLOAD_FINISH", "1"),
                 ("TOUCHHLE_DS_SCREEN_SCALE", "2"),
-                ("TOUCHHLE_DS_CG_GLYPH_SCALE", "0.68"),
-                ("TOUCHHLE_DS_CG_GLYPH_DY", "0"),
                 ("TOUCHHLE_DS_ALPHA_AS_WHITE", "0"),
             ] {
                 if std::env::var_os(name).is_none() {

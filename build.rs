@@ -118,14 +118,17 @@ pub fn main() {
         && std::env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86_64"
     {
         let mut skin = cc::Build::new();
-        skin.cpp(true).file("src/cpu/dynarmic_wrapper/pc_skin_math.cpp");
+        // Shared Cargo targets must watch the active checkout, not the path
+        // captured at build-script compile time in a different worktree.
+        let skin_source = Path::new("src/cpu/dynarmic_wrapper/pc_skin_math.cpp");
+        skin.cpp(true).file(skin_source);
         if skin.get_compiler().is_like_msvc() {
             skin.flag("/fp:strict");
         } else {
             skin.flag("-ffp-contract=off").flag("-fno-fast-math").flag("-frounding-math");
         }
         skin.compile("ds_pc_skin_math");
-        rerun_if_changed(&package_root.join("src/cpu/dynarmic_wrapper/pc_skin_math.cpp"));
+        rerun_if_changed(skin_source);
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {

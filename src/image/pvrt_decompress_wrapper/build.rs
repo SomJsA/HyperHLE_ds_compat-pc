@@ -10,7 +10,9 @@ fn rerun_if_changed(path: &Path) {
 }
 
 fn main() {
-    let package_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Cargo runs build scripts in the package directory. A cached script
+    // can be reused by another checkout sharing the same target directory.
+    let package_root = Path::new(".");
     let workspace_root = package_root.join("../../..");
 
     cc::Build::new()

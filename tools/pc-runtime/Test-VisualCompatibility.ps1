@@ -2,7 +2,7 @@ param([Parameter(Mandatory=$true)][string]$LauncherPath, [Parameter(Mandatory=$t
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $launcher = (Resolve-Path -LiteralPath $LauncherPath).Path
-$assembly = [Reflection.Assembly]::LoadFile($launcher)
+$assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($launcher))
 $type = $assembly.GetType('DeadSpaceBootstrap.VisualCompatibility')
 $flags = [Reflection.BindingFlags]'Static,NonPublic'
 $expected = @{}

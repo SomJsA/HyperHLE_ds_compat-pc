@@ -34,9 +34,9 @@ namespace DeadSpaceBootstrap
         {
             BackColor = Shell;
             ForeColor = Ink;
-            Controls.Add(new Label { Text = "DEAD SPACE\r\nMOBILE", Font = new Font("Segoe UI", 15, FontStyle.Bold),
+            Controls.Add(new Label { Text = "DeadSpaceMobile-\r\nRestored", Font = new Font("Segoe UI", 13, FontStyle.Bold),
                 ForeColor = Ink, Tag = "sidebar-title", Location = new Point(28, 18), Size = new Size(184, 56) });
-            Controls.Add(new Label { Text = "IOS HD PORT / PC", ForeColor = Accent, Tag = "sidebar-subtitle",
+            Controls.Add(new Label { Text = "Windows · R8.8.9", ForeColor = Accent, Tag = "sidebar-subtitle",
                 Location = new Point(32, 78), AutoSize = true });
             languageToggle.Tag = "ui-language-toggle";
             languageToggle.Text = DeadSpaceUi.UiLanguage.ToggleCaption;
@@ -44,7 +44,7 @@ namespace DeadSpaceBootstrap
             languageToggle.Location = new Point(878, 18);
             languageToggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             languageToggle.FlatStyle = FlatStyle.Flat;
-            languageToggle.Click += delegate { DeadSpaceUi.UiLanguage.Toggle(); ApplyUiLanguage(); };
+            languageToggle.Click += delegate { DeadSpaceUi.UiLanguage.ShowLanguageMenu(languageToggle, ApplyUiLanguage); };
             Controls.Add(languageToggle);
             navigationHost.SetBounds(24, 164, 184, 310);
             navigationHost.AutoScroll = true;
@@ -87,19 +87,20 @@ namespace DeadSpaceBootstrap
             AddHardwareReviewButton(compatibility);
 
             Heading(graphics, "画质与显示", "分辨率按屏幕独立识别；画质档位调整采样和过滤。", 22, 440);
-            AddComboRow(graphics, "内部渲染", 96, scaleHack, new[] { AutomaticRenderScale, "1x 性能", "2x 平衡", "3x 清晰", "4x 精细（1920×1280）", "5x 手动（2400×1600）", "6x 高画质（2880×1920）", "7x 手动（3360×2240）", "8x 超采样（3840×2560）" });
+            AddComboRow(graphics, "内部渲染", 96, scaleHack, new[] { AutomaticRenderScale, "1x 性能", "2x 平衡", "3x 清晰", "4x 精细（1920×1280）", "5x 手动（2400×1600）", "6x 高画质（2880×1920）", "7x 手动（3360×2240）", "8x 手动（3840×2560）" });
             scaleHack.Width = 310;
             AddComboRow(graphics, "输出分辨率", 142, displayResolution,
                 new[] { "跟随内部", "1280 × 720", "1600 × 900", "1920 × 1080", "1920 × 1200", "2560 × 1440", "3840 × 2160" });
             AddComboRow(graphics, "窗口模式", 188, windowMode, new[] { "窗口", "无边框全屏", "独占全屏" });
-            AddComboRow(graphics, "帧率上限", 234, fpsCap, new[] { "30 FPS", "60 FPS", "70 FPS", "不限" });
+            AddComboRow(graphics, "帧率上限", 234, fpsCap, FrameRates);
+            fpsCap.Width = 310;
             BuildSamplingOptions(graphics);
             BuildTextureOptions(graphics, 370);
             AddComboRow(graphics, "超分算法", 578, fsrMode, new[] { "关闭", "FSR1 EASU + RCAS", "FSR1 EASU（轻量）" });
             AddCheck(graphics, sharpen, 628, "追加 CAS 锐化（可独立于 FSR1 使用）", false);
             AddCheck(graphics, fastPresent, 668, "快速呈现", false);
             AddCheck(graphics, gpuPresentCopy, 704, "3D加速模式（GPU copy，默认开启；关闭为兼容模式 CPU copy）", true);
-            LabelText(graphics, "屏幕匹配：1080P用4×、1440P用6×、4K用8×；内部尺寸独立于画质。\r\nMSAA 受驱动上限约束；本管线尚无 TAA，不能承诺消除所有运动闪烁。", 30, 748, 665, 44);
+            LabelText(graphics, "基础倍率随屏幕调整。超采样在基础尺寸上生效，默认 1×，推荐 1.25×。\r\nMSAA 最高 4×，实际取决于显卡。画面不流畅时请先降低超采样倍率。", 30, 748, 665, 44);
             AddCheck(graphics, safeBlackFloor, 806, "护眼模式（实验性）：将接近黑色的区域替换为暗灰，减少整屏黑闪", false);
             safeBlackFloor.Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
             LabelText(graphics,
@@ -142,24 +143,24 @@ namespace DeadSpaceBootstrap
             LabelText(input, "举枪步行上限共用于键鼠和手柄；100%为最快步行，小拉保持原幅度。\r\nWASD 移动 · E 交互 · Ctrl 无重力跳跃 · G / B 定位 · Z 快速转身\r\nF 念力 · R 装弹 · X 旋转 · F6 检查点 · F7 画面标记", 30, 501, 680, 66);
 
             Heading(compatibility, "兼容与诊断", "常规游玩保留雾效；实验选项只用于定位问题。", 22, 430);
-            AddCheck(compatibility, pcCompat, 96, "启用已验证的 PC 渲染兼容修复", true);
-            AddCheck(compatibility, openingMips, 140, "修正开场贴图的远距离采样", true);
-            AddCheck(compatibility, globalMips, 184, "实验：重建全部贴图的远距离采样", false);
-            AddCheck(compatibility, disableFog, 228, "诊断：关闭场景雾", false);
-            AddCheck(compatibility, screenFogMask, 272, "实验：背景层排除雾效", false);
-            AddCheck(compatibility, skipFinish, 316, "实验：慢呈现路径跳过同步等待", false);
-            AddCheck(compatibility, debugLogs, 360, "详细调试日志", false);
-            AddCheck(compatibility, frameDump, 404, "定期保存画面到 frames（影响性能）", false);
-            AddCheck(compatibility, nativeHud, 448, "原生切枪、定位与暂停界面", true);
-            AddCheck(compatibility, confirmQuit, 492, "关闭游戏窗口前确认退出", true);
-            AddCheck(compatibility, nativeInputs, 536, "PC 原生视角与移动", true);
-            AddTextRow(compatibility, "触摸回退瞄准点", 580, aimPoint);
-            AddCheck(compatibility, superMonitor, 668, "性能监视器与记录（2Hz）", false);
-            AddComboRow(compatibility, "纹理上传同步", 712, textureSync,
+            BuildFrameDump(compatibility);
+            AddCheck(compatibility, pcCompat, 192, "启用已验证的 PC 渲染兼容修复", true);
+            AddCheck(compatibility, openingMips, 236, "修正开场贴图的远距离采样", true);
+            AddCheck(compatibility, globalMips, 280, "实验：重建全部贴图的远距离采样", false);
+            AddCheck(compatibility, disableFog, 324, "诊断：关闭场景雾", false);
+            AddCheck(compatibility, screenFogMask, 368, "实验：背景层排除雾效", false);
+            AddCheck(compatibility, skipFinish, 412, "实验：慢呈现路径跳过同步等待", false);
+            AddCheck(compatibility, debugLogs, 456, "详细调试日志", false);
+            AddCheck(compatibility, nativeHud, 500, "原生切枪、定位与暂停界面", true);
+            AddCheck(compatibility, confirmQuit, 544, "关闭游戏窗口前确认退出", true);
+            AddCheck(compatibility, nativeInputs, 588, "PC 原生视角与移动", true);
+            AddTextRow(compatibility, "触摸回退瞄准点", 632, aimPoint);
+            AddCheck(compatibility, superMonitor, 720, "性能监视器与记录（2Hz）", false);
+            AddComboRow(compatibility, "纹理上传同步", 764, textureSync,
                 new[] { "Finish（保守，默认）", "Flush（A/B）", "关闭（诊断）" });
-            AddCheck(compatibility, gpuTextOverlay, 756, "实验：GPU 章节 / 任务 / 字幕（取消勾选恢复 CPU）", false);
+            AddCheck(compatibility, gpuTextOverlay, 808, "实验：GPU 章节 / 任务 / 字幕（取消勾选恢复 CPU）", false);
 
-            AddComboRow(compatibility,"长句字幕",800,subtitleMode,new[]{"整段三行","大字分段"});
+            AddComboRow(compatibility,"长句字幕",852,subtitleMode,new[]{"整段三行","大字分段"});
 
 
             Heading(library, "游戏文件与存档", "选择游戏文件和存档位置；迁移不会覆盖已有进度。", 22);
@@ -167,7 +168,7 @@ namespace DeadSpaceBootstrap
             ipaPath.Location = new Point(30, 134); ipaPath.Size = new Size(650, 28);
             ipaPath.ReadOnly = true;
             library.Controls.Add(ipaPath);
-            var browse = new Button { Text = "选择 IPA 安装源", Location = new Point(30, 182), Size = new Size(160, 38) };
+            var browse = new Button { Text = "选择 IPA / APK", Location = new Point(30, 182), Size = new Size(160, 38) };
             browse.Click += delegate { BrowseIpa(); }; library.Controls.Add(browse);
             BuildMarkerControls(library);
             BuildStorageControls(library);
@@ -188,16 +189,16 @@ namespace DeadSpaceBootstrap
             Disposed += delegate { statusTip.Dispose(); };
             status.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom; Controls.Add(status);
             ArrangeDistributionPages(graphics, input, compatibility);
-            // Give the HD text toggle and language picker separate rows before
-            // the existing resolution summary.
+            // Place the three presets just above their readout, after the legacy
+            // distribution rows have been positioned by ArrangeDistributionPages.
             int graphicsBottom=0;
             foreach(Control control in graphics.Controls) {
-                if(control.Top>=96) control.Top+=152;
+                if(control.Top>=96) control.Top+=152+64+48;
                 graphicsBottom=Math.Max(graphicsBottom,control.Bottom);
             }
             graphics.AutoScrollMinSize=new Size(710,graphicsBottom+24);
             AddCheck(graphics,overlayEnabled,112,"高清文字组件（章节 / 任务 / 字幕）",true);
-            hdTextLanguageLabel.Text = "高清语言：";
+            hdTextLanguageLabel.Text = "游戏语言：";
             hdTextLanguageLabel.SetBounds(30, 156, 160, 26);
             graphics.Controls.Add(hdTextLanguageLabel);
             hdTextLanguage.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -207,6 +208,14 @@ namespace DeadSpaceBootstrap
             overlayEnabled.CheckedChanged += delegate { UpdateTextLanguageVisibility(); };
             graphics.Controls.Add(hdTextLanguage);
             AddCheck(graphics,advancedLighting,196,"高级光影（默认开启）",true);
+            BuildResolutionModeOptions(graphics, 248);
+            AddComboRow(graphics, "超采样", 306, supersampling, new[] { "1×（默认）", "1.25×（推荐）", "1.5×", "1.75×", "2×" });
+            supersampling.Width = 288;
+            var graphicsGuide = new Button { Text = "查看画质说明" };
+            graphicsGuide.SetBounds(500, 301, 166, 36);
+            graphicsGuide.Click += delegate { GraphicsGuide(false); };
+            graphics.Controls.Add(graphicsGuide);
+            supersampling.SelectedIndexChanged += delegate { RefreshRenderResolutionSummary(); };
             BuildPlayDiagnostics(compatibility);
             Theme(this);
             navigationHost.BackColor = Shell;
@@ -221,7 +230,7 @@ namespace DeadSpaceBootstrap
             });
             Controls.Add(new Label
             {
-                Text = "WINDOWS · DEAD SPACE MOBILE\r\nVERSION " + DeadSpaceUi.ReleaseChannel.CurrentTag + "\r\nBUILD " + RuntimeBuildTag(),
+                Text = "DeadSpaceMobile-Restored\r\nVERSION " + DeadSpaceUi.ReleaseChannel.CurrentTag + "\r\nBUILD " + RuntimeBuildTag(),
                 Location = new Point(28, 622),
                 Size = new Size(178, 58),
                 Font = new Font("Consolas", 8f),
@@ -372,6 +381,43 @@ namespace DeadSpaceBootstrap
                 if (control is Label && control.Top == 64) control.Height = 44;
                 else if (control.Top >= 88) control.Top += 28;
             }
+        }
+
+        private void BuildFrameDump(Panel page)
+        {
+            AddCheck(page, frameDump, 96, "帧转储", false);
+            frameDump.Width = 150;
+            frameDumpMode.Items.AddRange(new object[] {
+                "F10 单帧", "F10 连续 12 帧", "每 120 帧自动保存", "F10 帧时间 CSV（10 秒）", "F10 逐帧对比（2 秒内）" });
+            frameDumpMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            frameDumpMode.FlatStyle = FlatStyle.Flat;
+            frameDumpMode.DrawMode = DrawMode.OwnerDrawFixed;
+            frameDumpMode.DrawItem += delegate(object sender, DrawItemEventArgs e) {
+                e.DrawBackground();
+                int index = e.Index < 0 ? frameDumpMode.SelectedIndex : e.Index;
+                if (index >= 0 && index < frameDumpMode.Items.Count) {
+                    TextRenderer.DrawText(e.Graphics, Convert.ToString(frameDumpMode.Items[index]),
+                        e.Font, e.Bounds, frameDumpMode.Enabled ? e.ForeColor : SystemColors.GrayText,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                }
+                e.DrawFocusRectangle();
+            };
+            frameDumpMode.SetBounds(194, 96, 306, 32);
+            frameDumpMode.Enabled = false;
+            frameDump.CheckedChanged += delegate { frameDumpMode.Enabled = frameDump.Checked; };
+            page.Controls.Add(frameDumpMode);
+            var open = new Button { Text = "打开转储目录", Name = "openFrameDump" };
+            open.SetBounds(510, 93, 170, 36);
+            open.Click += delegate {
+                try {
+                    SaveStorage.RequireNoLinks(FrameDumpRoot);
+                    Directory.CreateDirectory(FrameDumpRoot);
+                    Process.Start(new ProcessStartInfo { FileName = FrameDumpRoot, UseShellExecute = true });
+                } catch (Exception error) { status.Text = error.Message; }
+            };
+            page.Controls.Add(open);
+            LabelText(page, "下次启动生效。BMP 读回会降低帧率，每次启动最多 512 MiB。\r\n测帧率请选择 CSV，不保存图像。再按 F10 可提前结束计时。",
+                30, 136, 660, 52);
         }
 
         private Panel Page(Panel host, string name)

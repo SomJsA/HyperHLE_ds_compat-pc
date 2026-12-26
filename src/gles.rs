@@ -83,6 +83,8 @@ pub(crate) mod ds_input_prompts;
 mod pvrtc_disk_cache;
 pub(crate) use pvrtc_disk_cache::maintain_existing as maintain_pvrtc_disk_cache;
 mod util;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use util::opening_pixels;
 use touchHLE_gl_bindings::gl21compat as gl21compat_raw;
 use touchHLE_gl_bindings::gl33core as gl33core_raw;
 pub use touchHLE_gl_bindings::gles11 as gles11_raw;

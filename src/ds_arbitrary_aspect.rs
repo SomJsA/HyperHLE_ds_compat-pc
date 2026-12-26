@@ -90,8 +90,27 @@ const CAMERA_CONTROLLER_CALLS: [(u32, u32); 4] = [
     (0x0007_a4d0, 0xeb11_8097),
 ];
 
+#[cfg(target_os = "windows")]
+#[path = "ds_pc_portrait.rs"]
+mod portrait;
+static PORTRAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn portrait_locked() -> bool {
+    PORTRAIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+// Native widgets and paging use the displayed canvas, while EAGL and
+// UIScreen keep their initial pre-rotation extent.
+pub(crate) fn canvas(env: &Environment) -> Option<(u32, u32)> {
+    requested_screen(env).map(|(w, h)| {
+        if portrait_locked() { (w, h) } else { (w.max(h), w.min(h)) }
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    #[cfg(target_os = "windows")]
+    portrait_points: Option<(u32, u32)>,
     armed: bool,
     site: u32,
     display_aspect: f32,
@@ -148,6 +167,7 @@ fn matches(env: &Environment, entry: Option<u32>) -> bool {
 }
 
 pub(crate) fn prime(env: &mut Environment) {
+    PORTRAIT.store(false, std::sync::atomic::Ordering::Relaxed);
     if !enabled() {
         return;
     }
@@ -174,7 +194,7 @@ pub(crate) fn prime(env: &mut Environment) {
         echo!("[DSaspect] unknown original SetPerspective; unchanged");
         return;
     }
-    if width > height
+    if (width > height || std::env::var("TOUCHHLE_DS_PC_PORTRAIT").as_deref() == Ok("1"))
         && !CAMERA_CONTROLLER_CALLS
             .iter()
             .all(|&(address, instruction)| word(env, address) == Some(instruction))
@@ -182,6 +202,8 @@ pub(crate) fn prime(env: &mut Environment) {
         echo!("[DSaspect] unknown original camera controller; tall viewport unchanged");
         return;
     }
+    #[cfg(target_os = "windows")]
+    portrait::prime(env);
     env.mem.write(MutPtr::<u32>::from_bits(SITE), BKPT);
     env.cpu.invalidate_cache_range(SITE, 4);
     let state = &mut env.framework_state.opengles.ds_arbitrary_aspect;
@@ -191,7 +213,11 @@ pub(crate) fn prime(env: &mut Environment) {
     state.guest_size = (width, height);
     // Landscape presentation swaps the guest extent's two axes, even when
     // the displayed viewport is narrower than it is tall.
-    state.display_aspect = display_aspect(height, width).unwrap_or(BASE_ASPECT);
+    state.display_aspect = if portrait_locked() {
+        display_aspect(width, height)
+    } else {
+        display_aspect(height, width)
+    }.unwrap_or(BASE_ASPECT);
     let scale = env.options.scale_hack.get();
     let drawable = (width * scale, height * scale);
     echo!(
@@ -206,6 +232,8 @@ pub(crate) fn prime(env: &mut Environment) {
 }
 
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
+    #[cfg(target_os = "windows")]
+    if portrait::handle_breakpoint(env) { return true; }
     let (site, display_aspect) = {
         let state = &env.framework_state.opengles.ds_arbitrary_aspect;
         if !state.armed || env.cpu.regs()[Cpu::PC] != state.site {
@@ -234,7 +262,9 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
                 .any(|&(address, _)| regs[Cpu::LR] == address + 4)
             && (aspect - display_aspect.recip()).abs() <= ASPECT_TOLERANCE;
         let effective_aspect = if is_reciprocal { display_aspect } else { aspect };
-        if (effective_aspect - display_aspect).abs() <= ASPECT_TOLERANCE {
+        // A native portrait camera has already converted its field of view.
+        if (!portrait_locked() || is_reciprocal)
+            && (effective_aspect - display_aspect).abs() <= ASPECT_TOLERANCE {
             if let Some(widened) = fov_degrees_for_display(fov, BASE_ASPECT, effective_aspect) {
                 stored_fov = widened.to_bits();
                 stored_aspect = effective_aspect.to_bits();

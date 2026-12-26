@@ -18,6 +18,7 @@ STAGE_NAMES = [
     "shader_compile_call",
     "shader_link_call",
     "texture_sync",
+    "host_swap",
 ]
 # The monitor emits at most twice a second. A bounded measurement must reach
 # both requested edges within two normal snapshots; otherwise a stalled tail

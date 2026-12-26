@@ -40,6 +40,43 @@ pub struct GLES2NativeContext {
     texture_lod_ext_supported: bool,
 }
 
+impl GLES2NativeContext {
+    /// All the state in a native driver view is copied capability data.
+    /// The context and window stay borrowed for the lifetime of the view.
+    #[inline]
+    fn view(&mut self) -> GLES2Native<'_> {
+        GLES2Native {
+            _gl_lifetime: PhantomData,
+            pvrtc_native: self.pvrtc_native,
+            texture_lod_ext_supported: self.texture_lod_ext_supported,
+            core_msaa: self.core_msaa,
+        }
+    }
+
+    #[inline]
+    fn bind<'a>(&'a mut self, window: &'a mut Window) -> GLES2Native<'a> {
+        if self.gl_ctx.is_current() && self.is_loaded {
+            return self.view();
+        }
+        unsafe {
+            window.make_gl_context_current(&self.gl_ctx);
+        }
+        gles2::load_with(|s| window.gl_get_proc_address(s));
+        // Some symbols (e.g. glGetString) are technically also part of ES 1.1
+        // and are referenced via gles11:: in the surrounding code; load those
+        // too so the existing helpers continue to work.
+        gles11::load_with(|s| window.gl_get_proc_address(s));
+        self.is_loaded = true;
+        if !self.pvrtc_native_checked {
+            self.pvrtc_native = unsafe { detect_pvrtc_support() };
+            self.texture_lod_ext_supported = unsafe { detect_texture_lod_ext_support() };
+            self.core_msaa=unsafe {detect_core_msaa(&mut |s|window.gl_get_proc_address(s))};
+            self.pvrtc_native_checked = true;
+        }
+        self.view()
+    }
+}
+
 impl GLESContext for GLES2NativeContext {
     fn description() -> &'static str {
         "Native OpenGL ES 2.0"
@@ -60,35 +97,25 @@ impl GLESContext for GLES2NativeContext {
         &'gl_ctx mut self,
         window: &'win mut Window,
     ) -> Box<dyn GLES + 'gl_ctx> {
-        if self.gl_ctx.is_current() && self.is_loaded {
-            return Box::new(GLES2Native {
-                _gl_lifetime: PhantomData,
-                pvrtc_native: self.pvrtc_native,
-                texture_lod_ext_supported: self.texture_lod_ext_supported,
-                core_msaa:self.core_msaa,
-            });
+        Box::new(self.bind(window))
+    }
+
+    fn make_current_handle<'gl_ctx, 'win: 'gl_ctx>(
+        &'gl_ctx mut self,
+        window: &'win mut Window,
+    ) -> super::GLESHandle<'gl_ctx> {
+        static INLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let inline = *INLINE.get_or_init(|| {
+            let on = std::env::var("TOUCHHLE_DS_ES2_INLINE").as_deref() == Ok("1");
+            eprintln!("[DSes2] inline_driver={}", on);
+            on
+        });
+        let driver = self.bind(window);
+        if inline {
+            super::GLESHandle::NativeEs2(driver)
+        } else {
+            super::GLESHandle::Boxed(Box::new(driver))
         }
-        unsafe {
-            window.make_gl_context_current(&self.gl_ctx);
-        }
-        gles2::load_with(|s| window.gl_get_proc_address(s));
-        // Some symbols (e.g. glGetString) are technically also part of ES 1.1
-        // and are referenced via gles11:: in the surrounding code; load those
-        // too so the existing helpers continue to work.
-        gles11::load_with(|s| window.gl_get_proc_address(s));
-        self.is_loaded = true;
-        if !self.pvrtc_native_checked {
-            self.pvrtc_native = unsafe { detect_pvrtc_support() };
-            self.texture_lod_ext_supported = unsafe { detect_texture_lod_ext_support() };
-            self.core_msaa=unsafe {detect_core_msaa(&mut |s|window.gl_get_proc_address(s))};
-            self.pvrtc_native_checked = true;
-        }
-        Box::new(GLES2Native {
-            _gl_lifetime: PhantomData,
-            pvrtc_native: self.pvrtc_native,
-            texture_lod_ext_supported: self.texture_lod_ext_supported,
-                core_msaa:self.core_msaa,
-        })
     }
 
     unsafe fn make_current_unchecked_for_window<'gl_ctx>(
@@ -97,12 +124,7 @@ impl GLESContext for GLES2NativeContext {
         loader_fn: &mut dyn FnMut(&'static str) -> *const std::ffi::c_void,
     ) -> Box<dyn GLES + 'gl_ctx> {
         if self.gl_ctx.is_current() && self.is_loaded {
-            return Box::new(GLES2Native {
-                _gl_lifetime: PhantomData,
-                pvrtc_native: self.pvrtc_native,
-                texture_lod_ext_supported: self.texture_lod_ext_supported,
-                core_msaa:self.core_msaa,
-            });
+            return Box::new(self.view());
         }
         make_current_fn(&self.gl_ctx);
         gles2::load_with(&mut *loader_fn);
@@ -114,12 +136,7 @@ impl GLESContext for GLES2NativeContext {
             self.core_msaa=detect_core_msaa(loader_fn);
             self.pvrtc_native_checked = true;
         }
-        Box::new(GLES2Native {
-            _gl_lifetime: PhantomData,
-            pvrtc_native: self.pvrtc_native,
-            texture_lod_ext_supported: self.texture_lod_ext_supported,
-                core_msaa:self.core_msaa,
-        })
+        Box::new(self.view())
     }
 }
 
@@ -633,6 +650,10 @@ impl GLES for GLES2Native<'_> {
         data: *const GLvoid,
         usage: GLenum,
     ) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Buffer, size as u32,
+        );
         gles2::BufferData(target, size, data, usage)
     }
     unsafe fn BufferSubData(
@@ -642,11 +663,19 @@ impl GLES for GLES2Native<'_> {
         size: GLsizeiptr,
         data: *const GLvoid,
     ) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Buffer, size as u32,
+        );
         gles2::BufferSubData(target, offset, size, data)
     }
 
     // Drawing
     unsafe fn DrawArrays(&mut self, mode: GLenum, first: GLint, count: GLsizei) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Draw, count as u32,
+        );
         gles2::DrawArrays(mode, first, count)
     }
     unsafe fn DrawElements(
@@ -656,6 +685,10 @@ impl GLES for GLES2Native<'_> {
         type_: GLenum,
         indices: *const GLvoid,
     ) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Draw, count as u32,
+        );
         gles2::DrawElements(mode, count, type_, indices)
     }
     unsafe fn Clear(&mut self, mask: GLbitfield) {
@@ -691,6 +724,10 @@ impl GLES for GLES2Native<'_> {
         type_: GLenum,
         pixels: *mut GLvoid,
     ) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Readback, width as u32,
+        );
         gles2::ReadPixels(x, y, width, height, format, type_, pixels)
     }
     unsafe fn IsTexture(&mut self, texture: GLuint) -> GLboolean {
@@ -767,6 +804,10 @@ impl GLES for GLES2Native<'_> {
         type_: GLenum,
         pixels: *const GLvoid,
     ) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Upload, width as u32,
+        );
         gles2::TexImage2D(
             target,
             level,
@@ -792,6 +833,10 @@ impl GLES for GLES2Native<'_> {
         type_: GLenum,
         pixels: *const GLvoid,
     ) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Upload, width as u32,
+        );
         gles2::TexSubImage2D(
             target, level, xoffset, yoffset, width, height, format, type_, pixels,
         )
@@ -946,6 +991,10 @@ impl GLES for GLES2Native<'_> {
         width: GLsizei,
         height: GLsizei,
     ) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Copy, width as u32,
+        );
         gles2::CopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height)
     }
     unsafe fn GenerateMipmapOES(&mut self, target: GLenum) {
@@ -1020,6 +1069,10 @@ impl GLES for GLES2Native<'_> {
         }
     }
     unsafe fn ResolveMultisampleFramebufferAPPLE(&mut self) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Resolve, 0,
+        );
         if let Some(core)=self.core_msaa {
             let mut rb=0;let mut old_rb=0;let mut width=0;let mut height=0;
             gles2::GetFramebufferAttachmentParameteriv(0x8ca8,gles2::COLOR_ATTACHMENT0,gles2::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&mut rb);
@@ -1295,6 +1348,10 @@ impl GLES for GLES2Native<'_> {
         gles2::ShaderSource(shader, 1, &ptr, std::ptr::null());
     }
     unsafe fn CompileShader(&mut self, shader: GLuint) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Compile, shader,
+        );
         let _profile = crate::ds_perf::Timer::new(crate::ds_perf::Stage::ShaderCompile);
         gles2::CompileShader(shader);
         if std::env::var("TOUCHHLE_DS_ES2_FOG_PROBE").as_deref()==Ok("1") {
@@ -1370,6 +1427,10 @@ impl GLES for GLES2Native<'_> {
         gles2::DetachShader(program, shader)
     }
     unsafe fn LinkProgram(&mut self, program: GLuint) {
+        #[cfg(all(windows, feature = "r8-frame-costs"))]
+        let _cost = crate::ds_swap_trace::costs::start(
+            crate::ds_swap_trace::costs::Kind::Compile, program,
+        );
         let _profile = crate::ds_perf::Timer::new(crate::ds_perf::Stage::ShaderLink);
         gles2::LinkProgram(program)
     }

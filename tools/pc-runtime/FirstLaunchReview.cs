@@ -13,11 +13,12 @@ namespace DeadSpaceBootstrap
             if (launchReviewCompleted) return true;
             string summary;
             try {
-                int scale=SelectedRenderScale();
+                string output; int scale; bool follow;
+                ResolveResolution(out output, out scale, out follow);
                 DeadSpaceResources.IpaLanguage selectedLanguage = SelectedTextLanguage();
                 string language = selectedLanguage == null ? (DeadSpaceUi.UiLanguage.English ? "Native game language" : "原生语言设置") : selectedLanguage.Display(DeadSpaceUi.UiLanguage.English);
                 summary=FirstLaunchReviewForm.Summary(overlayEnabled.Checked, language, advancedLighting.Checked,
-                    ResourceRenderSize(scale),SelectedOutputSize());
+                    ResolvedInternalSize(scale, output, follow),output);
                 if (selectedLanguage != null && !selectedLanguage.Complete)
                     summary += "\r\n" + (DeadSpaceUi.UiLanguage.English ? "This IPA language bank is partial; existing Japanese entries stay Japanese and missing entries use English to avoid placeholder text." : "该 IPA 的语言资源不完整；已有日文条目继续使用日文，缺失条目回退英语，避免出现占位符。");
                 if (resourceProfile != null) summary += "\r\n\r\n" + resourceProfile.Describe(DeadSpaceUi.UiLanguage.English);
@@ -41,7 +42,7 @@ namespace DeadSpaceBootstrap
             return T("请复核本次启动的画面设置。需要修改时可返回启动器；确认后保存，今后仍可随时调整。",
                 "Review your display settings. Return to the launcher to change them, or confirm to save them. You can adjust them again later.")
                 +"\r\n"+T("高清文字组件：","HD text component: ")+(text?on:off)
-                +"\r\n"+T("高清语言：","HD language: ")+(text?language:T("原生语言设置","Native game language"))
+                +"\r\n"+T("游戏语言：","Game language: ")+language
                 +"\r\n"+T("高级光影：","Advanced lighting: ")+(lighting?on:off)
                 +"\r\n"+T("内部分辨率：","Internal resolution: ")+render
                 +"\r\n"+T("输出分辨率：","Output resolution: ")+output
@@ -49,10 +50,8 @@ namespace DeadSpaceBootstrap
                     "Advanced lighting is on by default on PC for supported IPAs, enabling native high-tier reflections and lights. Available features are listed in this IPA's compatibility summary.")
                 +"\r\n\r\n"+T("旧版 IPA 按其自带资源与渲染能力运行，可不安装外置高清纹理。已知 1.0.3/1.0.1 会使用兼容 PC 操作路径和同一高清文字叠加层；未识别版本会在启动前明确提示并默认试用，可关闭。高级光影开关不会为旧包补入缺少的高档渲染资源。",
                     "Legacy IPAs use their own resources and renderer; external HD textures are optional. Known 1.0.3/1.0.1 editions use the compatible PC input path and the same HD text overlay. Unrecognized versions show an explicit warning and try these options by default; you can turn them off. Advanced lighting cannot add high-tier content missing from an older IPA.")
-                +"\r\n\r\n"+T("中文选项使用贴吧汉化组高清组件；其他选项使用 IPA 内置原生文字，并在启动时传入对应语言环境。关闭组件则完全回归游戏原生语言设置。",
-                    "Chinese uses the Tieba Translation Group HD component. Other choices use the IPA's embedded native text and pass the matching language environment at launch. Disable the component to use the game's native language settings.")
-                +"\r\n"+T("已有存档的 settings.sb 会在启动前按所选语言切换，并自动保留备份。",
-                    "If a save already exists, settings.sb is switched before launch and a backup is kept automatically.");
+                +"\r\n\r\n"+T("自动模式跟随启动器语言，启动器也设为自动时跟随 Windows。手选游戏语言优先。关闭高清文字后仍使用所选游戏语言。中文高清文字由贴吧汉化组提供。",
+                    "Auto follows the launcher language or, when both are automatic, Windows. A manually selected game language also applies with HD text off. Chinese HD text by the Tieba Translation Group.");
         }
         internal FirstLaunchReviewForm(string summary)
         {

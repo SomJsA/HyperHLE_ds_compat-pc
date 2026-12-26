@@ -303,7 +303,10 @@ impl Cpu {
     /// something else happened which requires attention from the host.
     #[must_use]
     pub fn run_or_step(&mut self, mem: &mut Mem, ticks: Option<&mut u64>) -> CpuState {
-        let _stutter_span=crate::ds_stutter_probe::Span::new(14,self.regs()[Self::PC] as u64);
+        // Do not cross the Dynarmic FFI for the guest PC on every resume
+        // when no stutter trace can consume it.
+        let _stutter_span = crate::ds_stutter_probe::enabled()
+            .then(|| crate::ds_stutter_probe::Span::new(14, self.regs()[Self::PC] as u64));
         // See ::new() for why this is done.
         if !self.direct_memory_access_ptr.is_null() {
             assert!(self.direct_memory_access_ptr == unsafe { mem.direct_memory_access_ptr() });

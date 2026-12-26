@@ -52,7 +52,16 @@ namespace DeadSpaceBootstrap
                 }
                 return;
             }
-            try { Application.Run(new LauncherForm()); }
+            try
+            {
+                // Standalone settings for the same isolated profile as --launch.
+                // Keep normal reviews, diagnostics and game startup intact.
+                if (args.Length == 2 && args[0] == "--documents" && Path.IsPathRooted(args[1]))
+                    Application.Run(new LauncherForm(AppDomain.CurrentDomain.BaseDirectory,
+                        args[1], DisplayHardware.Detect()));
+                else
+                    Application.Run(new LauncherForm());
+            }
             catch (IOException error) { MessageBox.Show("配置或资料目录暂不可用："+error.Message+"\n原有文件已保留。请检查文档目录权限或资料版本。", "资料目录", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             catch (UnauthorizedAccessException error) { MessageBox.Show("文档目录没有写入权限："+error.Message, "资料目录", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
@@ -69,6 +78,8 @@ namespace DeadSpaceBootstrap
         private readonly ComboBox displayResolution = new NoWheelComboBox();
         private readonly ComboBox windowMode = new NoWheelComboBox();
         private readonly ComboBox fpsCap = new NoWheelComboBox();
+        private const string ImmediateFpsLabel = "不限（关闭垂直同步）";
+
         private readonly ComboBox fsrMode = new NoWheelComboBox();
         private readonly ComboBox mouseLook = new NoWheelComboBox();
         private readonly ComboBox lookDirection = new NoWheelComboBox();
@@ -107,6 +118,10 @@ namespace DeadSpaceBootstrap
         private readonly CheckBox pcMouse = new CheckBox();
         private readonly CheckBox debugLogs = new CheckBox();
         private readonly CheckBox frameDump = new CheckBox();
+        private readonly ComboBox frameDumpMode = new NoWheelComboBox();
+        private static readonly string[] FrameDumpIds = { "single", "burst", "periodic", "timing", "pixels" };
+        private static readonly string[] FrameRates = { "30 FPS", "60 FPS", "70 FPS", "不限", ImmediateFpsLabel,
+            "120 FPS", "144 FPS", "165 FPS", "240 FPS", "360 FPS", "480 FPS", "540 FPS" };
         private readonly CheckBox nativeHud = new CheckBox();
         private readonly CheckBox overlayEnabled = new CheckBox();
         private readonly ComboBox hdTextLanguage = new NoWheelComboBox();
@@ -117,7 +132,7 @@ namespace DeadSpaceBootstrap
 
         private readonly Label status = new DeadSpaceUi.UiLanguage.LocalizedLabel();
         private readonly Button languageToggle = new Button();
-        private string requestedTextLanguage = "zh-tieba";
+        private string requestedTextLanguage = "auto";
         // Opt-in startup aspect experiment for the exact original 1.3.34.
         // Default false keeps the accepted 3:2 path; the runtime additionally
         // verifies the IPA bundle/version and the whole original function.
@@ -134,7 +149,7 @@ namespace DeadSpaceBootstrap
             baseDir=Path.GetFullPath(packageRoot);documentsDirectory=Path.GetFullPath(documents);detectedHardware=hardware;
             bool firstConfiguration;
             iniPath = DocumentsSettings.Resolve(baseDir, documentsDirectory, out firstConfiguration);
-            Text = "死亡空间移动版（IOS端高清移植） · 启动器";
+            Text = "DeadSpaceMobile-Restored · 启动器";
             Icon embeddedIcon = LoadEmbeddedIcon();
             Icon = embeddedIcon ?? Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location);
             StartPosition = FormStartPosition.CenterScreen;
@@ -167,6 +182,7 @@ namespace DeadSpaceBootstrap
                 MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
                 if (Height > area.Height) Height = area.Height;
                 if (Width > area.Width) Width = area.Width;
+                GraphicsGuide(true);
                 aboutPanel.StartAutomaticCheck();
                 EnsureMarkerReady(false);
                 ReviewUnknownCompatibility();
@@ -179,7 +195,8 @@ namespace DeadSpaceBootstrap
             languageToggle.Text = DeadSpaceUi.UiLanguage.ToggleCaption;
             if (aboutPanel != null) aboutPanel.ApplyLanguage();
             if (resourceProfile != null && File.Exists(loadedResourceIpa)) ApplyResourceCompatibility(loadedResourceIpa, false);
-            hdTextLanguageLabel.Text = "高清语言：";
+            hdTextLanguageLabel.Text = DeadSpaceUi.UiLanguage.Translate("游戏语言：");
+            RefreshRenderResolutionSummary();
             LayoutLauncher();
         }
 
@@ -217,8 +234,10 @@ namespace DeadSpaceBootstrap
         {
             using (var dialog = new OpenFileDialog())
             {
-                dialog.Title = "选择 Dead Space IPA";
-                dialog.Filter = "iOS 应用包 (*.ipa)|*.ipa|所有文件 (*.*)|*.*";
+                dialog.Title = DeadSpaceUi.UiLanguage.English ? "Choose IPA / APK" : "选择 IPA / APK";
+                dialog.Filter = DeadSpaceUi.UiLanguage.English
+                    ? "Mobile packages (*.ipa;*.apk)|*.ipa;*.apk|All files (*.*)|*.*"
+                    : "移动版应用包 (*.ipa;*.apk)|*.ipa;*.apk|所有文件 (*.*)|*.*";
                 string current = ipaPath.Text.Trim();
                 if (current.Length > 0)
                 {
@@ -233,7 +252,7 @@ namespace DeadSpaceBootstrap
                     directIpaSource = dialog.FileName;
                     markerSourcePath = String.Empty;
                     UpdateMarkerStatus();
-                    status.Text = "已选择 IPA；点击“安装游戏资源”继续。";
+                    status.Text = DeadSpaceUi.UiLanguage.English ? "Source selected. Click Install Game Resources." : "已选择 IPA / APK，点击“安装游戏资源”继续。";
                 }
             }
         }
@@ -254,7 +273,10 @@ namespace DeadSpaceBootstrap
                     switch (args[index])
                     {
                         case "--marker": marker = args[index + 1]; break;
-                        case "--ipa": ipa = args[index + 1]; break;
+                        case "--apk":
+                        case "--ipa":
+                            if (ipa != null) throw new ArgumentException("select one mobile package");
+                            ipa = args[index + 1]; break;
                         case "--install-root": root = args[index + 1]; break;
                         case "--tier":
                         case "--tiers": tier = args[index + 1]; break;
@@ -266,10 +288,11 @@ namespace DeadSpaceBootstrap
                     throw new ArgumentException("missing install root");
                 if ((marker == null) == (ipa == null))
                     throw new ArgumentException("select exactly one source");
+                string origin = "marker";
                 string installed = marker != null
                     ? VandalMarker.InstallSelected(
                         VandalMarker.Read(marker), root, VandalMarker.ParseTiers(tier))
-                    : VandalMarker.InstallIpa(ipa, root);
+                    : VandalMarker.InstallIpa(ipa, root, out origin);
                 DeadSpaceResources.ResourceSelection.Activate(root, installed);
                 string report = result ?? Path.Combine(
                     installed, "installer-result.json");
@@ -279,6 +302,7 @@ namespace DeadSpaceBootstrap
                     "{\"status\":\"installed\",\"installed_root\":"
                         + new System.Web.Script.Serialization.JavaScriptSerializer()
                             .Serialize(installed)
+                        + ",\"origin\":\"" + origin + "\""
                         + ",\"source\":"
                         + new System.Web.Script.Serialization.JavaScriptSerializer()
                             .Serialize(marker ?? ipa)
@@ -347,14 +371,16 @@ namespace DeadSpaceBootstrap
             pcMouse.Checked = true;
             debugLogs.Checked = false;
             frameDump.Checked = false;
+            frameDumpMode.SelectedIndex = 0;
             nativeHud.Checked = true;
             overlayEnabled.Checked = true;
-            requestedTextLanguage = "zh-tieba";
+            requestedTextLanguage = "auto";
             advancedLighting.Checked = true;
             subtitleMode.SelectedIndex=0;
             confirmQuit.Checked = true;
             superMonitor.Checked = false;
             mouseAimMode.SelectedIndex = padAimMode.SelectedIndex = 0;
+            padRumble.Checked = false;
             padFireMode.SelectedIndex = 1; keyboardAltMode.SelectedIndex = 0;
             nativeInputs.Checked = aimedWalk.Checked = true; aimedForwardPercent.Value = 100;
             ipaPath.Text = existing.Length > 0 ? existing : FindDefaultIpa();
@@ -415,6 +441,7 @@ namespace DeadSpaceBootstrap
             releaseF8.Checked = GetBool(values, "release_f8", true);
             releaseAlt.Checked = GetBool(values, "release_alt", true);
             releaseWin.Checked = GetBool(values, "release_win", true);
+            padRumble.Checked = GetBool(values, "pad_rumble", false);
             padInvertX.Checked = GetBool(values, "pad_look_invert_x", false);
             padInvertY.Checked = GetBool(values, "pad_look_invert_y", false);
             int padGain, padDeadzone;
@@ -449,9 +476,13 @@ namespace DeadSpaceBootstrap
             pcMouse.Checked = GetBool(values, "pc_mouse", true);
             debugLogs.Checked = GetBool(values, "debug_logs", false);
             frameDump.Checked = GetBool(values, "frame_dump", false);
+            // Existing opt-ins meant one image every 120 frames. A new or
+            // unknown selection must not enable automatic screenshots.
+            int dumpIndex = Array.IndexOf(FrameDumpIds, Get(values, "frame_dump_mode", frameDump.Checked ? "periodic" : "single"));
+            frameDumpMode.SelectedIndex = Math.Max(0, dumpIndex);
             nativeHud.Checked = GetBool(values, "native_hud", true);
             overlayEnabled.Checked = GetBool(values, "overlay_enabled", true);
-            requestedTextLanguage = Get(values, "hd_text_language", "zh-tieba");
+            requestedTextLanguage = Get(values, "hd_text_language", "auto");
             advancedLighting.Checked = GetBool(values, "advanced_lighting", true);
             launchReviewCompleted = GetBool(values, "launch_review_r4_completed", false);
             SetCombo(subtitleMode,Get(values,"subtitle_mode","整段三行"));
@@ -468,7 +499,7 @@ namespace DeadSpaceBootstrap
             if (values.Count == 0) ApplyDetectedGraphicsDefaults();
             string resolvedIpa = DistributionLayout.ResolveIpa(baseDir, ipaPath.Text);
             if (File.Exists(resolvedIpa)) ApplyResourceCompatibility(resolvedIpa, false);
-            RefreshRenderResolutionSummary();
+            RestoreResolutionModeUi();
         }
 
         private static string Get(Dictionary<string, string> values, string key, string fallback)
@@ -495,6 +526,56 @@ namespace DeadSpaceBootstrap
             combo.SelectedIndex = index >= 0 ? index : 0;
         }
 
+        // Translate the label for display only. The selected slot owns both
+        // the guest limit and swap policy across launcher language changes.
+        private int SelectedFpsLimit()
+        {
+            int index = fpsCap.SelectedIndex;
+            if (index < 0 || index >= FrameRates.Length) return 0;
+            string option = FrameRates[index];
+            return option.EndsWith(" FPS", StringComparison.Ordinal)
+                ? Int32.Parse(option.Substring(0, option.Length - 4), System.Globalization.CultureInfo.InvariantCulture)
+                : 0;
+        }
+
+        private void ApplyFrameLimit(ProcessStartInfo child)
+        {
+            // The launcher owns the selected rate. An inherited host-side sleep
+            // cap would silently limit even an explicit Unlimited selection.
+            // Direct runtime launches can still use this diagnostic override.
+            child.EnvironmentVariables.Remove("TOUCHHLE_DS_FPS_CAP");
+            // The original Unlimited profile keeps the desktop driver's swap policy.
+            if (fpsCap.SelectedIndex == Array.IndexOf(FrameRates, ImmediateFpsLabel))
+            {
+                child.EnvironmentVariables["TOUCHHLE_DS_VSYNC"] = "0";
+            }
+            int limit = SelectedFpsLimit();
+            child.EnvironmentVariables.Remove("TOUCHHLE_DS_PC_FIXED_FPS");
+            if (limit >= 120)
+                child.EnvironmentVariables["TOUCHHLE_DS_PC_FIXED_FPS"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            child.Arguments += " --fps-limit=" + (limit == 0 ? "off" : limit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        private string FrameDumpRoot { get { return Path.Combine(baseDir, "diagnostics", "frames"); } }
+
+        private void ApplyFrameDump(ProcessStartInfo child)
+        {
+            var env = child.EnvironmentVariables;
+            env.Remove("TOUCHHLE_DS_FRAME_DUMP_DIR");
+            env.Remove("TOUCHHLE_DS_FRAME_DUMP_MODE");
+            // Only explicit external automation may keep legacy PPM overrides.
+            // Never mutate the launcher's environment across game launches.
+            if (!frameDump.Checked && env["TOUCHHLE_DS_DIAG_PRESERVE_FRAME_DUMP"] == "1") return;
+            foreach (string suffix in new[] { "FRAMES", "FRAME_EVERY", "FRAME_FROM", "FRAME_TO", "FRAME_ROTATE", "FRAME_SCALE", "AT_PRESENT" })
+                env.Remove("TOUCHHLE_DS_DUMP_" + suffix);
+            if (!frameDump.Checked) return;
+            string path = Path.Combine(FrameDumpRoot, DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            SaveStorage.RequireNoLinks(path);
+            Directory.CreateDirectory(path);
+            env["TOUCHHLE_DS_FRAME_DUMP_DIR"] = path;
+            env["TOUCHHLE_DS_FRAME_DUMP_MODE"] = FrameDumpIds[Math.Max(0, frameDumpMode.SelectedIndex)];
+        }
+
         private void SaveSettings()
         {
             var lines = new[]
@@ -518,6 +599,7 @@ namespace DeadSpaceBootstrap
                 "release_f8=" + (releaseF8.Checked ? "1" : "0"),
                 "release_alt=" + (releaseAlt.Checked ? "1" : "0"),
                 "release_win=" + (releaseWin.Checked ? "1" : "0"),
+                "pad_rumble=" + (padRumble.Checked ? "1" : "0"),
                 "pad_look_invert_x=" + (padInvertX.Checked ? "1" : "0"),
                 "pad_look_invert_y=" + (padInvertY.Checked ? "1" : "0"),
                 "pad_look_sensitivity=" + padLookSensitivity.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -542,6 +624,7 @@ namespace DeadSpaceBootstrap
                 "pc_mouse=" + (pcMouse.Checked ? "1" : "0"),
                 "debug_logs=" + (debugLogs.Checked ? "1" : "0"),
                 "frame_dump=" + (frameDump.Checked ? "1" : "0"),
+                "frame_dump_mode=" + FrameDumpIds[Math.Max(0, frameDumpMode.SelectedIndex)],
                 "native_hud=" + (nativeHud.Checked ? "1" : "0"),
                 "overlay_enabled=" + (overlayEnabled.Checked ? "1" : "0"),
                 "hd_text_language=" + SelectedTextLanguageId(),
@@ -569,6 +652,7 @@ namespace DeadSpaceBootstrap
 
         private void ApplyFireModeEnvironment(ProcessStartInfo info)
         {
+            info.EnvironmentVariables["TOUCHHLE_DS_PAD_RUMBLE"] = padRumble.Checked ? "1" : "0";
             info.EnvironmentVariables["TOUCHHLE_DS_CONTROLLER_FIRE_MODE"] = padFireMode.SelectedIndex == 0 ? "split" : "toggle";
             info.EnvironmentVariables["TOUCHHLE_DS_KEYBOARD_ALT_MODE"] = keyboardAltMode.SelectedIndex == 1 ? "toggle" : "hold";
         }
@@ -580,9 +664,12 @@ namespace DeadSpaceBootstrap
             // script candidates because their miss-side JIT invalidation regressed
             // sustained play. Keep trigger files outside the program directory so
             // upgrades and rollbacks never rewrite the installed package.
-            string stateRoot = Path.Combine(
+            PrepareOptimizationEnvironmentAt(info, Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DeadSpaceLegacy");
+                "DeadSpaceLegacy"));
+        }
+        private void PrepareOptimizationEnvironmentAt(ProcessStartInfo info, string stateRoot)
+        {
             Directory.CreateDirectory(stateRoot);
             string skinTrigger = Path.Combine(stateRoot, "all-pending-skin.trigger");
             string transformTrigger = Path.Combine(stateRoot, "all-pending-transform.trigger");
@@ -606,6 +693,20 @@ namespace DeadSpaceBootstrap
             // when the parent shell inherited an explicit rollback value.
             info.EnvironmentVariables["TOUCHHLE_DS_GL_STACK_DRIVER"] = "1";
             info.EnvironmentVariables["TOUCHHLE_DS_GL_ENV_CACHE"] = "1";
+
+            // R8.2.float calibrates normal skinning separately from positions.
+            // Leave fast memory opt-in and respect explicit per-feature overrides.
+            int limit = SelectedFpsLimit();
+            var env = info.EnvironmentVariables;
+            if (resourceProfile != null && resourceProfile.Id == "current" &&
+                env["TOUCHHLE_DS_PC_SKIN_NORMAL"] == null)
+                env["TOUCHHLE_DS_PC_SKIN_NORMAL"] = "1";
+            if (env["TOUCHHLE_DS_PC_R8"] == "1" && resourceProfile != null &&
+                resourceProfile.Id == "current" && fpsCap.SelectedIndex >= 0 &&
+                (limit == 0 || limit >= 120))
+            {
+                if (env["TOUCHHLE_DS_CPU_FASTMEM"] == null) env["TOUCHHLE_DS_CPU_FASTMEM"] = "1";
+            }
         }
 
         internal void LaunchForTest()
@@ -681,7 +782,6 @@ namespace DeadSpaceBootstrap
             catch (Exception error) { status.Text = error.Message; return; }
             try { SaveStorage.RequireStopped(); SaveStorage.EnsureWritable(SelectedDataRoot()); if(saveMode.SelectedIndex==1)DocumentsSettings.EnsureLayout(SelectedDataRoot()); }
             catch (Exception error) { status.Text = "存档目录不可用：" + error.Message; return; }
-            if (!PrepareNativeLanguageSetting(selectedTextLanguage)) return;
             SaveSettings();
             // Visual repairs must accompany every launch, including direct EXE
             // starts. Do not depend on the environment of a verification script.
@@ -699,22 +799,15 @@ namespace DeadSpaceBootstrap
             // drawable, projection and input mapping all follow the real
             // display aspect instead of a ratio table. Null output keeps the
             // original 3:2 internal path.
+            bool portraitCanvas = false;
             string aspectScreenSize = null;
             if (followOutput && outputSize != null)
             {
-                string[] aspectParts = outputSize.Split('x');
-                int aspectWidth, aspectHeight;
-                if (aspectParts.Length == 2
-                    && Int32.TryParse(aspectParts[0], out aspectWidth)
-                    && Int32.TryParse(aspectParts[1], out aspectHeight)
-                    && aspectWidth > 0 && aspectHeight > 0)
-                {
-                    int guestWidth = 0, guestHeight = 0;
-                    PcRenderResolution.GuestExtentForOutput(aspectWidth, aspectHeight, out guestWidth, out guestHeight);
-                    aspectScreenSize = guestWidth + "x" + guestHeight;
-                }
+                int width, height;
+                ResolveDisplayBase(outputSize, followOutput, out width, out height);
+                portraitCanvas = height > width;
+                aspectScreenSize = portraitCanvas ? width + "x" + height : height + "x" + width;
             }
-            int cap = fpsCap.SelectedIndex == 0 ? 30 : (fpsCap.SelectedIndex == 1 ? 60 : (fpsCap.SelectedIndex == 2 ? 70 : 0));
             string requestedWindowMode = windowMode.SelectedIndex == 1 ? "borderless"
                 : windowMode.SelectedIndex == 2 ? "exclusive" : "window";
 
@@ -911,40 +1004,16 @@ namespace DeadSpaceBootstrap
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_MACROS", File.Exists(macroPath) ? macroPath : null);
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_AUTO_DISMISS_ALERTS", debugLogs.Checked ? "0" : "1");
 
-            string frameDir = Path.Combine(baseDir, "diagnostics", "frames");
-            if (frameDump.Checked)
-            {
-                Directory.CreateDirectory(frameDir);
-                Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAMES", frameDir);
-                Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAME_EVERY", "120");
-                Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_AT_PRESENT", "1");
-            }
-            else
-            {
-                // Keep the shipped launcher deterministic, but allow a
-                // diagnostic run to provide its own tightly scoped frame dump
-                // window. This is only honored when explicitly requested.
-                if (Environment.GetEnvironmentVariable(
-                    "TOUCHHLE_DS_DIAG_PRESERVE_FRAME_DUMP") != "1")
-                {
-                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAMES", null);
-                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAME_EVERY", null);
-                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAME_FROM", null);
-                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAME_TO", null);
-                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAME_ROTATE", null);
-                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_FRAME_SCALE", null);
-                    Environment.SetEnvironmentVariable("TOUCHHLE_DS_DUMP_AT_PRESENT", null);
-                }
-            }
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_LOG_LEVEL", debugLogs.Checked ? "debug" : "normal");
 
             var args = new StringBuilder();
             args.Append("\"").Append(ipa).Append("\"");
-            args.Append(" --force-composition --").Append(resourceProfile != null && resourceProfile.Orientation == "landscape-left" ? "landscape-left" : "landscape-right");
+            args.Append(" --force-composition");
+            if (!portraitCanvas) args.Append(" --").Append(resourceProfile != null && resourceProfile.Orientation == "landscape-left" ? "landscape-left" : "landscape-right");
             args.Append(" --scale-hack=").Append(renderScale);
             args.Append(" --stabilize-virtual-cursor=0.06,4");
-            if (overlayEnabled.Checked && selectedTextLanguage != null && !String.IsNullOrEmpty(selectedTextLanguage.PreferredLanguages))
-                args.Append(" --preferred-languages=").Append(selectedTextLanguage.PreferredLanguages);
+            if (selectedTextLanguage != null && !String.IsNullOrEmpty(selectedTextLanguage.PreferredLanguages))
+                args.Append(" --preferred-languages=").Append(selectedTextLanguage.LaunchPreferredLanguages());
             args.Append(" --stick-to-touch=30,190,120,110");
             if (aspectScreenSize != null)
             {
@@ -953,14 +1022,6 @@ namespace DeadSpaceBootstrap
             if (fastPresent.Checked)
             {
                 args.Append(" --fast-present");
-            }
-            if (cap == 0)
-            {
-                args.Append(" --fps-limit=off");
-            }
-            else
-            {
-                args.Append(" --fps-limit=").Append(cap);
             }
             if (debugLogs.Checked)
             {
@@ -986,24 +1047,24 @@ namespace DeadSpaceBootstrap
                 ApplyTextureEnvironment(info.EnvironmentVariables, texturePath);
                 ApplyFireModeEnvironment(info);
                 info.EnvironmentVariables["TOUCHHLE_DS_NATIVE_TEXT_PATCH"] = useHdTextOverlay ? "1" : "0";
-                info.EnvironmentVariables["TOUCHHLE_DS_TEXT_LANGUAGE"] = selectedTextLanguage == null ? "native" : selectedTextLanguage.Id;
+                ApplyGameLanguage(info, selectedTextLanguage);
+                if (info.EnvironmentVariables["TOUCHHLE_DS_OFFLINE_STORE"] == null)
+                    info.EnvironmentVariables["TOUCHHLE_DS_OFFLINE_STORE"] = resourceProfile != null &&
+                        resourceProfile.Id == "current" ? "1" : "0";
                 // Host-drawn key prompts follow the launcher UI language, not the game text bank.
                 info.EnvironmentVariables["TOUCHHLE_DS_UI_LANGUAGE"] = DeadSpaceUi.UiLanguage.English ? "en" : "zh";
                 info.EnvironmentVariables["TOUCHHLE_DS_TEXT_BANK"] = overlayLanguageFiles == null ? null : overlayLanguageFiles.Primary;
                 info.EnvironmentVariables["TOUCHHLE_DS_TEXT_FALLBACK_BANK"] = overlayLanguageFiles == null ? null : overlayLanguageFiles.English;
-                info.EnvironmentVariables["TOUCHHLE_DS_NATIVE_TEXT_FALLBACK"] = overlayEnabled.Checked && selectedTextLanguage != null && !selectedTextLanguage.Complete && !String.IsNullOrEmpty(selectedTextLanguage.FallbackId) ? "1" : null;
-                if (overlayEnabled.Checked && selectedTextLanguage != null)
-                {
-                    string preferredLanguages = selectedTextLanguage.LaunchPreferredLanguages();
-                    args = args.Replace(" --preferred-languages=" + selectedTextLanguage.PreferredLanguages, " --preferred-languages=" + preferredLanguages);
-                    info.EnvironmentVariables["LANG"] = selectedTextLanguage.PreferredLanguages.Split(',')[0];
-                    info.EnvironmentVariables["LC_ALL"] = selectedTextLanguage.PreferredLanguages.Split(',')[0];
-                }
                 info.Arguments = args.ToString();
+                ApplyFrameLimit(info);
+                ApplyFrameDump(info);
                 info.EnvironmentVariables["TOUCHHLE_DS_ARBITRARY_ASPECT"] = followOutput ? "1" : "0";
+                info.EnvironmentVariables["TOUCHHLE_DS_PC_PORTRAIT"] = portraitCanvas ? "1" : "0";
                 info.EnvironmentVariables["TOUCHHLE_DS_CONFIRM_QUIT"] = confirmQuit.Checked ? "1" : "0";
                 info.EnvironmentVariables["TOUCHHLE_DS_LAUNCHER_PATH"] = Application.ExecutablePath;
                 if (!testLaunch) PrepareDefaultOptimizationEnvironment(info);
+                else if (info.EnvironmentVariables["TOUCHHLE_DS_TEST_LAUNCH_PROFILE"] == "1")
+                    PrepareOptimizationEnvironmentAt(info, Path.Combine(ConfigurationDirectory, "test-optimization"));
                 VisualCompatibility.WriteEffective(ConfigurationDirectory, info);
                 PrepareStartupReview(info);
                 PreparePlayDiagnostics(info);

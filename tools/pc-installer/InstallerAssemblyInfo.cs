@@ -1,6 +1,6 @@
 using System.Reflection;
-[assembly:AssemblyTitle("DEAD SPACE MOBILE Installer")]
-[assembly:AssemblyProduct("DEAD SPACE MOBILE")]
+[assembly:AssemblyTitle("DeadSpaceMobile-Restored Installer")]
+[assembly:AssemblyProduct("DeadSpaceMobile-Restored")]
 [assembly:AssemblyCompany("SomJs")]
-[assembly:AssemblyVersion("1.0.5.0")]
-[assembly:AssemblyInformationalVersion("20261208-r6")]
+[assembly:AssemblyVersion("1.0.9.0")]
+[assembly:AssemblyInformationalVersion("R8.8.9")]

@@ -82,7 +82,7 @@ namespace DeadSpaceBootstrap
             using (var hash = SHA256.Create()) using (var file = File.OpenRead(info.FileName))
                 lines.Add("exe_sha256=" + BitConverter.ToString(hash.ComputeHash(file)).Replace("-", ""));
             foreach (string name in names)
-                lines.Add(name + "=" + (info.EnvironmentVariables[name] ?? "<unset>"));
+                lines.Add(name + "=" + (info.EnvironmentVariables.ContainsKey(name) ? info.EnvironmentVariables[name] : "<unset>"));
             File.WriteAllLines(Path.Combine(directory,"DeadSpace-visual-effective.ini"),lines.ToArray(),new UTF8Encoding(false));
         }
     }
