@@ -45,6 +45,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
     "/win32icon:$PSScriptRoot/../pc-runtime/assets/DeadSpace.ico" `
     /r:System.Windows.Forms.dll `
     /r:System.Drawing.dll `
+    (Join-Path $PSScriptRoot '../pc-runtime/UiLanguage.cs') `
     (Join-Path $PSScriptRoot 'Uninstaller.cs') `
     (Join-Path $PSScriptRoot 'UninstallerAssemblyInfo.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Uninstaller compilation failed.' }
@@ -69,6 +70,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Uninstaller compilation failed.' }
     (Join-Path $PSScriptRoot '../pc-runtime/UiLanguage.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 
+foreach ($program in @($installer, $uninstaller)) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '../pc-runtime/Test-UiLanguage.ps1') -ProgramPath $program
+    if ($LASTEXITCODE -ne 0) { throw "UI language verification failed for $program" }
+}
 & $installer --verify-embedded --log (Join-Path $outputDirectory 'embedded-check.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Embedded program verification failed.' }
 Get-FileHash -LiteralPath $installer -Algorithm SHA256

@@ -95,6 +95,20 @@ fn record_cost(started:Instant){
     else{COLLECT_NS.fetch_add(cost,Relaxed);COLLECT_MAX_NS.fetch_max(cost,Relaxed);}
 }
 pub(crate) fn event(code:&'static str,values:[u64;4]) {if let Some(Some(c))=ACTIVE.get(){let begin=Instant::now();send(c,Message::Event(now(c),code,values,thread_tag()));record_cost(begin);}}
+/// Opt-in timing for isolated audio tests. Use the existing bounded diagnostic
+/// queue and shared clock. Never retain PCM, paths, or guest pointers.
+pub(crate) fn audio_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("TOUCHHLE_DS_AUDIO_TIMING").as_deref() == Ok("1"))
+        && detail_enabled()
+}
+
+pub(crate) fn audio_event(code: &'static str, values: [u64; 4]) {
+    if audio_timing_enabled() {
+        event(code, values);
+    }
+}
+
 pub(crate) fn feature(code:&'static str,text:&str) {if let Some(Some(c))=ACTIVE.get(){let begin=Instant::now();send(c,Message::Feature(now(c),code,text.chars().take(512).collect(),thread_tag()));record_cost(begin);}}
 pub(crate) fn player(frame:u64,hud:u32,state:u32) {
     if !enabled(){return;}let begin=Instant::now();HUD.store(hud,Relaxed);STATE.store(state,Relaxed);PLAYER_FRAME.store(frame,Relaxed);record_cost(begin);
@@ -238,6 +252,23 @@ fn write_new(path:&Path,value:&Value)->io::Result<()> {
 fn replace_json(path:&Path,value:&Value)->io::Result<()> {
     let temp=path.with_extension("tmp");let mut f=File::create(&temp)?;serde_json::to_writer(&mut f,value)?;f.write_all(b"\n")?;drop(f);fs::rename(temp,path)
 }
+// Background-only. Keep the first slow windows, plus the session-wide peak
+// even when the table fills. Never feed worker events into its own queue.
+#[derive(Default)]
+struct WriterWindows {
+    windows: Vec<[u64;3]>,
+    total: u64,
+    peak: [u64;3],
+}
+impl WriterWindows {
+    fn observe(&mut self, start: u64, elapsed: u64, flush: u64) {
+        if elapsed > self.peak[1] { self.peak = [start,elapsed,flush]; }
+        if elapsed < 2_000 { return; }
+        self.total = self.total.saturating_add(1);
+        if self.windows.len() < 96 { self.windows.push([start,elapsed,flush]); }
+    }
+}
+
 struct Sink {root:PathBuf,part:u64,timeline:BufWriter<File>,detail:BufWriter<File>,last_write_us:u64,total_write_us:u64,writes:u64,slow_ms:u64}
 impl Sink {
     fn new(root:PathBuf)->io::Result<Self> {
@@ -301,6 +332,7 @@ fn worker(root:PathBuf,rx:mpsc::Receiver<Message>,start:Instant,wall:u128,versio
     let mut lag_max=0;let mut pending_io_us=0;let mut incident_serial=0u64;
     let mut free_bytes=disk_free(&root);let mut disk_checked=0;
     let mut problems=problem_marks::Jobs::default();
+    let mut writer_windows=WriterWindows::default();
     let (mut frames_written,mut events_written,mut frames_persisted,mut events_persisted)=(0u64,0u64,0u64,0u64);
     loop {
         // Poll in bounded background batches. Registering a parked receiver
@@ -308,6 +340,7 @@ fn worker(root:PathBuf,rx:mpsc::Receiver<Message>,start:Instant,wall:u128,versio
         let message=rx.try_recv().ok();
         if message.is_none(){std::thread::sleep(Duration::from_millis(5));}
         let work_started=Instant::now();
+        let writes_before=sink.writes;
         let t=start.elapsed().as_micros() as u64;
         if let Some(message)=message {
             delivery.queued.fetch_sub(1,Relaxed);
@@ -411,13 +444,17 @@ fn worker(root:PathBuf,rx:mpsc::Receiver<Message>,start:Instant,wall:u128,versio
             write_new(&root.join("session-end.json"),&json!({"schema":1,"mono_us":t,"normal_exit_observed":!BAD_END.load(Relaxed),"writer_error":failed,"queued_tail_not_persisted":tail,"dropped_total":LOST.load(Relaxed),
                 "shutdown_queue_drained":drained,"shutdown_drain_timed_out":!drained,"shutdown_senders_inflight":inflight,"shutdown_drain_limit_ms":delivery::DRAIN_LIMIT.as_millis(),
                 "shutdown_rejected_after_close":delivery.rejected(),"shutdown_close_mono_us":delivery.closed_at().map(|at|at.saturating_duration_since(start).as_micros()),
+                "writer_active_us":{"columns":["start_mono_us","iteration_us","flush_subset_us"],
+                    "min_us":2000,"slow_count":writer_windows.total,"peak":writer_windows.peak,"first":writer_windows.windows},
                 "shutdown_scope":"Admission closed before drain; accepted producers finish or150ms timeout is disclosed. Main exit waits at most200ms; filesystem stalls can outlast that wait and leave session-end absent."}))?;
             return Ok(());
         }
         // Includes encoding, any implicit buffered-write flush, incident dumps,
         // directory polling, memory queries and explicit writes. recv wait is
         // excluded. This measures background activity, not inferred game cost.
-        pending_io_us=pending_io_us.max(work_started.elapsed().as_micros() as u64);
+        let work_us=work_started.elapsed().as_micros() as u64;
+        writer_windows.observe(t,work_us,if writes_before!=sink.writes {sink.last_write_us} else {0});
+        pending_io_us=pending_io_us.max(work_us);
     }
 }
 
@@ -425,6 +462,17 @@ fn worker(root:PathBuf,rx:mpsc::Receiver<Message>,start:Instant,wall:u128,versio
 #[path="ds_diagnostics_shutdown_tests.rs"] mod shutdown_tests;
 #[cfg(test)] mod tests {
     use super::*;
+    #[test]
+    fn writer_windows_bound_history_and_retain_late_peaks() {
+        let mut w=WriterWindows::default();
+        w.observe(1,1_999,0);
+        assert_eq!(w.total,0);
+        for i in 0..150 {w.observe(i+2,2_000+i,1_000);}
+        assert_eq!(w.total,150);
+        assert_eq!(w.windows.len(),96);
+        assert_eq!(w.windows[0],[2,2_000,1_000]);
+        assert_eq!(w.peak,[151,2_149,1_000]);
+    }
     #[test] fn data_first_budgets_preserve_basic_and_disclose_opt_in_overhead() {
         assert_eq!(collector_budget(false,false),(1_000_000,4_000_000));
         assert_eq!(collector_budget(true,false),(50_000_000,200_000_000));

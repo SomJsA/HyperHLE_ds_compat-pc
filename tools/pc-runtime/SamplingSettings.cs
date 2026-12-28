@@ -59,7 +59,7 @@ namespace DeadSpaceBootstrap
         {
             int width, height;
             ResolveDisplayBase(outputSize, followOutput, out width, out height);
-            return checked((scale * width * RenderPercent + 50) / 100) + " × " + checked((scale * height * RenderPercent + 50) / 100);
+            return RenderPixels(scale, width, height) + " × " + RenderPixels(scale, height, width);
         }
         private bool LegacyIpaResolution { get { return resourceProfile != null && resourceProfile.Id != "current"; } }
         private bool IpadGuestResolution { get { return resourceProfile != null && resourceProfile.Id.StartsWith("ipad-", StringComparison.OrdinalIgnoreCase); } }
@@ -185,15 +185,30 @@ namespace DeadSpaceBootstrap
                 reference_height = reference, screen_native_scale = native, screen_native_width = native * ResourceBaseWidth,
                 screen_native_height = native * ResourceBaseHeight,
                 base_width = checked(scale * width), base_height = checked(scale * height),
-                supersample_percent = RenderPercent,
-                requested_internal_width = checked((scale * width * RenderPercent + 50) / 100),
-                requested_internal_height = checked((scale * height * RenderPercent + 50) / 100),
+                fixed_short_edge = FixedShortEdge, supersample_percent = RenderPercent,
+                requested_internal_width = RenderPixels(scale, width, height),
+                requested_internal_height = RenderPixels(scale, height, width),
                 scope = "Requested visible dimensions before host scaling. Runtime allocation is authoritative."
             };
         }
         private static readonly int[] RenderPercentages = {100, 125, 150, 175, 200};
         private readonly ComboBox supersampling = new NoWheelComboBox();
-        private int RenderPercent { get { return RenderPercentages[Math.Max(0, supersampling.SelectedIndex)]; } }
+        private static readonly int[] FixedEdges = {480, 540, 720, 900, 1080, 1440};
+        private int RenderPercent
+        {
+            get { int i = supersampling.SelectedIndex; return i >= 0 && i < RenderPercentages.Length ? RenderPercentages[i] : 100; }
+        }
+        private int FixedShortEdge
+        {
+            get { int i = supersampling.SelectedIndex - RenderPercentages.Length; return i >= 0 && i < FixedEdges.Length ? FixedEdges[i] : 0; }
+        }
+        private int RenderPixels(int scale, int axis, int other)
+        {
+            int edge = FixedShortEdge;
+            if (edge == 0) return checked((scale * axis * RenderPercent + 50) / 100);
+            int min = Math.Max(1, Math.Min(axis, other));
+            return checked((int)(((long)axis * edge + min / 2) / min));
+        }
         private readonly ComboBox msaaSamples = new NoWheelComboBox();
         private readonly ComboBox anisotropy = new NoWheelComboBox();
         private void BuildSamplingOptions(Control page)
@@ -251,7 +266,10 @@ namespace DeadSpaceBootstrap
         {
             int pct;
             Int32.TryParse(Get(values, "supersample", "100"), out pct);
-            supersampling.SelectedIndex = Math.Max(0, Array.IndexOf(RenderPercentages, pct));
+            int fixedPixels;
+            Int32.TryParse(Get(values, "render_short_edge", "0"), out fixedPixels);
+            int index = Array.IndexOf(FixedEdges, fixedPixels);
+            supersampling.SelectedIndex = index < 0 ? Math.Max(0, Array.IndexOf(RenderPercentages, pct)) : RenderPercentages.Length + index;
             string samples = Get(values,"msaa","4"), aniso = Get(values,"anisotropy","4");
             msaaSamples.SelectedIndex = (samples == "8" || samples == "4") ? 2 : samples == "2" ? 1 : 0;
             anisotropy.SelectedIndex = aniso == "16" ? 3 : aniso == "8" ? 2 : aniso == "4" ? 1 : 0;
@@ -259,11 +277,13 @@ namespace DeadSpaceBootstrap
         private void SaveSamplingSettings(List<string> lines)
         {
             lines.Add("supersample=" + RenderPercent.ToString(CultureInfo.InvariantCulture));
+            lines.Add("render_short_edge=" + FixedShortEdge.ToString(CultureInfo.InvariantCulture));
             lines.Add("msaa=" + new[] { "0", "2", "4" }[msaaSamples.SelectedIndex]);
             lines.Add("anisotropy=" + new[] { "1", "4", "8", "16" }[anisotropy.SelectedIndex]);
         }
         private void ApplySamplingSettings()
         {
+            Environment.SetEnvironmentVariable("TOUCHHLE_DS_RENDER_SHORT_EDGE", FixedShortEdge.ToString(CultureInfo.InvariantCulture));
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_SUPERSAMPLE", RenderPercent.ToString(CultureInfo.InvariantCulture));
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_MSAA", new[] { "0", "2", "4" }[msaaSamples.SelectedIndex]);
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_ANISO", new[] { "1", "4", "8", "16" }[anisotropy.SelectedIndex]);

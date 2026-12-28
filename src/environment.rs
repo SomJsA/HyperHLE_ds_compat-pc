@@ -1616,6 +1616,7 @@ impl Environment {
         crate::ds_arbitrary_aspect::prime(&mut self);
         crate::fs::ds_chapter_layout::prime(&mut self);
         crate::ds_native_dialogue::prime(&mut self);
+        crate::ds_wardrobe::prime(&mut self);
         crate::ds_guest_skin_probe::prime(&mut self);
         crate::frameworks::opengles::ds_test_assist::prime(&mut self);
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1895,6 +1896,7 @@ impl Environment {
                 || crate::ds_arbitrary_aspect::handle_breakpoint(self)
                 || crate::ds_frontend_trace::handle_breakpoint(self)
                 || crate::ds_native_dialogue::handle_breakpoint(self)
+                || crate::ds_wardrobe::handle_breakpoint(self)
                 || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self)
                 || crate::ds_objective_overlay::handle_breakpoint(self)
@@ -2715,7 +2717,13 @@ impl Environment {
                 let _cost = crate::ds_swap_trace::costs::start(
                     crate::ds_swap_trace::costs::Kind::Sleep, duration.as_micros().min(u32::MAX as u128) as u32,
                 );
+                #[cfg(target_os = "windows")]
+                let host_wait = crate::ds_swap_trace::phases::host_sleep_start();
                 std::thread::sleep(duration);
+                #[cfg(target_os = "windows")]
+                if let Some(start) = host_wait {
+                    crate::ds_swap_trace::phases::host_sleep_end(start, duration);
+                }
                 // Try again, there should be some thread awake now (or
                 // there will be soon, since timing is approximate).
                 continue;

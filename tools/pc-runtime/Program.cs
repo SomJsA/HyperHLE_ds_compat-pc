@@ -127,6 +127,7 @@ namespace DeadSpaceBootstrap
         private readonly ComboBox hdTextLanguage = new NoWheelComboBox();
         private readonly Label hdTextLanguageLabel = new DeadSpaceUi.UiLanguage.LocalizedLabel();
         private readonly ComboBox subtitleMode = new NoWheelComboBox();
+        private readonly ComboBox subtitleStyle = new NoWheelComboBox();
         private readonly CheckBox confirmQuit = new CheckBox();
         private readonly CheckBox superMonitor = new CheckBox();
 
@@ -341,6 +342,7 @@ namespace DeadSpaceBootstrap
             ResetKeyBindings();
             ResetGamepadBindings();
             inputMode.SelectedIndex = 0;
+            promptStyle.SelectedIndex = 0;
             saveMode.SelectedIndex = 1;
             string existing = ipaPath.Text.Trim();
             SetCombo(scaleHack, AutomaticRenderScale);
@@ -377,9 +379,12 @@ namespace DeadSpaceBootstrap
             requestedTextLanguage = "auto";
             advancedLighting.Checked = true;
             subtitleMode.SelectedIndex=0;
+            subtitleStyle.SelectedIndex = 0;
             confirmQuit.Checked = true;
             superMonitor.Checked = false;
             mouseAimMode.SelectedIndex = padAimMode.SelectedIndex = 0;
+            padGyro.Checked = false;
+            audioBuffer.SelectedIndex = 0;
             padRumble.Checked = false;
             padFireMode.SelectedIndex = 1; keyboardAltMode.SelectedIndex = 0;
             nativeInputs.Checked = aimedWalk.Checked = true; aimedForwardPercent.Value = 100;
@@ -432,6 +437,8 @@ namespace DeadSpaceBootstrap
             playDiagnostics.Checked=manualDiagnosticPolicy && Get(values,"play_diagnostics","0")=="1";
             int detail;diagnosticDetail.SelectedIndex=Int32.TryParse(Get(values,"diagnostic_detail","2"),out detail)&&detail>=0&&detail<=2?detail:2;
             SetCombo(inputMode, Get(values, "input_mode", "自动（键鼠 + 手柄）"));
+            int promptIndex = Array.IndexOf(PromptStyles, Get(values, "prompt_style", "auto"));
+            promptStyle.SelectedIndex = Math.Max(0, promptIndex);
             SetCombo(fpsCap, Get(values, "fps", "不限"));
             SetCombo(fsrMode, Get(values, "fsr", "FSR1 EASU + RCAS"));
             SetCombo(mouseLook, Get(values, "mouse_look", "始终捕获"));
@@ -441,6 +448,8 @@ namespace DeadSpaceBootstrap
             releaseF8.Checked = GetBool(values, "release_f8", true);
             releaseAlt.Checked = GetBool(values, "release_alt", true);
             releaseWin.Checked = GetBool(values, "release_win", true);
+            padGyro.Checked = GetBool(values, "pad_gyro", false);
+            audioBuffer.SelectedIndex = Math.Max(0, Array.IndexOf(AudioDepths, Get(values, "audio_buffer_blocks", "6")));
             padRumble.Checked = GetBool(values, "pad_rumble", false);
             padInvertX.Checked = GetBool(values, "pad_look_invert_x", false);
             padInvertY.Checked = GetBool(values, "pad_look_invert_y", false);
@@ -486,6 +495,7 @@ namespace DeadSpaceBootstrap
             advancedLighting.Checked = GetBool(values, "advanced_lighting", true);
             launchReviewCompleted = GetBool(values, "launch_review_r4_completed", false);
             SetCombo(subtitleMode,Get(values,"subtitle_mode","整段三行"));
+            subtitleStyle.SelectedIndex = SubtitleStyle.IndexOf(Get(values, "subtitle_style", SubtitleStyle.Current));
             confirmQuit.Checked = GetBool(values, "confirm_quit", true);
             superMonitor.Checked = manualDiagnosticPolicy && GetBool(values, "super_monitor", false);
             mouseAimMode.SelectedIndex = Get(values, "mouse_aim_mode", "hold") == "toggle" ? 1 : 0;
@@ -590,6 +600,7 @@ namespace DeadSpaceBootstrap
                 "window_mode=" + windowMode.SelectedItem,
                 "save_mode=" + saveMode.SelectedItem,
                 "input_mode=" + inputMode.SelectedItem,
+                "prompt_style=" + PromptStyles[promptStyle.SelectedIndex],
                 "fps=" + fpsCap.SelectedItem,
                 "fsr=" + fsrMode.SelectedItem,
                 "mouse_look=" + mouseLook.SelectedItem,
@@ -599,6 +610,8 @@ namespace DeadSpaceBootstrap
                 "release_f8=" + (releaseF8.Checked ? "1" : "0"),
                 "release_alt=" + (releaseAlt.Checked ? "1" : "0"),
                 "release_win=" + (releaseWin.Checked ? "1" : "0"),
+                "pad_gyro=" + (padGyro.Checked ? "1" : "0"),
+                "audio_buffer_blocks=" + AudioDepths[Math.Max(0, audioBuffer.SelectedIndex)],
                 "pad_rumble=" + (padRumble.Checked ? "1" : "0"),
                 "pad_look_invert_x=" + (padInvertX.Checked ? "1" : "0"),
                 "pad_look_invert_y=" + (padInvertY.Checked ? "1" : "0"),
@@ -631,6 +644,7 @@ namespace DeadSpaceBootstrap
                 "advanced_lighting=" + (advancedLighting.Checked ? "1" : "0"),
                 "launch_review_r4_completed=" + (launchReviewCompleted ? "1" : "0"),
                 "subtitle_mode=" + subtitleMode.SelectedItem,
+                "subtitle_style=" + SubtitleStyle.IdAt(subtitleStyle.SelectedIndex),
                 "confirm_quit=" + (confirmQuit.Checked ? "1" : "0"),
                 "super_monitor=" + (superMonitor.Checked ? "1" : "0"),
                 "mouse_aim_mode=" + (mouseAimMode.SelectedIndex == 1 ? "toggle" : "hold"),
@@ -652,6 +666,9 @@ namespace DeadSpaceBootstrap
 
         private void ApplyFireModeEnvironment(ProcessStartInfo info)
         {
+            info.EnvironmentVariables["TOUCHHLE_DS_PAD_GYRO"] = padGyro.Checked ? "1" : "0";
+            info.EnvironmentVariables["TOUCHHLE_DS_AUDIO_BUFFER_BLOCKS"] = AudioDepths[Math.Max(0, audioBuffer.SelectedIndex)];
+            info.EnvironmentVariables["TOUCHHLE_DS_RENDER_SHORT_EDGE"] = FixedShortEdge.ToString(System.Globalization.CultureInfo.InvariantCulture);
             info.EnvironmentVariables["TOUCHHLE_DS_PAD_RUMBLE"] = padRumble.Checked ? "1" : "0";
             info.EnvironmentVariables["TOUCHHLE_DS_CONTROLLER_FIRE_MODE"] = padFireMode.SelectedIndex == 0 ? "split" : "toggle";
             info.EnvironmentVariables["TOUCHHLE_DS_KEYBOARD_ALT_MODE"] = keyboardAltMode.SelectedIndex == 1 ? "toggle" : "hold";
@@ -962,10 +979,22 @@ namespace DeadSpaceBootstrap
                 skipTriangles);
 
             bool useHdTextOverlay = overlayEnabled.Checked && selectedTextLanguage != null && selectedTextLanguage.HdOverlay;
+            bool useNativeSubtitleLayout = useHdTextOverlay && subtitleStyle.SelectedIndex == 1;
+            string localOverlayStyle;
+            try
+            {
+                localOverlayStyle = SubtitleStyle.Resolve(ConfigurationFile("overlay-style.json"), SelectedDataRoot(),
+                    useNativeSubtitleLayout ? SubtitleStyle.Classic : SubtitleStyle.Current);
+            }
+            catch (Exception error)
+            {
+                status.Text = DeadSpaceUi.UiLanguage.Translate("高清字幕样式准备失败。") + " " + error.Message;
+                return;
+            }
             foreach (string name in new[] { "TOUCHHLE_DS_CHAPTER_OVERLAY", "TOUCHHLE_DS_SUBTITLE_OVERLAY", "TOUCHHLE_DS_OBJECTIVE_OVERLAY", "TOUCHHLE_DS_TUTORIAL_OVERLAY", "TOUCHHLE_DS_QTE_OVERLAY" })
                 Environment.SetEnvironmentVariable(name, useHdTextOverlay ? "1" : null);
-            string localOverlayStyle=ConfigurationFile("overlay-style.json");
-            Environment.SetEnvironmentVariable("TOUCHHLE_DS_OVERLAY_STYLE",File.Exists(localOverlayStyle)?localOverlayStyle:null);
+            Environment.SetEnvironmentVariable("TOUCHHLE_DS_OVERLAY_STYLE", localOverlayStyle);
+            Environment.SetEnvironmentVariable("TOUCHHLE_DS_NATIVE_SUBTITLE_LAYOUT", useNativeSubtitleLayout ? "1" : null);
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_SUBTITLE_MODE",subtitleMode.SelectedIndex==1?"paged":"three");
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_GPU_TEXT_OVERLAY", useHdTextOverlay && gpuTextOverlay.Checked ? "1" : "0");
             Environment.SetEnvironmentVariable("TOUCHHLE_DS_AUTO_OPENING_MIPS", openingMips.Checked ? "1" : "0");

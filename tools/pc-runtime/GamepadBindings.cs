@@ -14,7 +14,12 @@ namespace DeadSpaceBootstrap
         private static readonly string[] PadDefaults = { "A", "B", "X", "Y", "LB", "RB", "START", "BACK", "RS", "LS" };
         private readonly List<ComboBox> padBoxes = new List<ComboBox>();
         private readonly ComboBox inputMode = new NoWheelComboBox();
+        private readonly ComboBox promptStyle = new NoWheelComboBox();
+        private static readonly string[] PromptStyles = { "auto", "keyboard", "xbox", "playstation" };
         private readonly CheckBox padRumble = new CheckBox();
+        private readonly CheckBox padGyro = new CheckBox();
+        private readonly ComboBox audioBuffer = new NoWheelComboBox();
+        private static readonly string[] AudioDepths = { "6", "4", "3" };
         private readonly CheckBox padInvertX = new CheckBox();
         private readonly CheckBox padInvertY = new CheckBox();
         private readonly NumericUpDown padLookSensitivity = new NumericUpDown();
@@ -61,7 +66,10 @@ namespace DeadSpaceBootstrap
             padRumble.SetBounds(30, 1030, 665, 34);
             page.Controls.Add(padRumble);
             LabelText(page, "默认键位下，收枪后 RB 锯击，RT 踩踏。LB 优先交互或按提示近战。\r\n零重力时瞄准绿色落点，按住 LT 再按 R3 或十字键上。", 30, 1078, 665, 72);
-            page.AutoScrollMinSize = new Size(710, 1170);
+            padGyro.Text = "手柄陀螺仪微调（仅瞄准时，需要支持陀螺仪的手柄）";
+            padGyro.SetBounds(30, 1152, 665, 38);
+            page.Controls.Add(padGyro);
+            page.AutoScrollMinSize = new Size(710, 1210);
         }
 
         private void ResetGamepadBindings() { for (int i = 0; i < padBoxes.Count; i++) padBoxes[i].SelectedIndex = i; }

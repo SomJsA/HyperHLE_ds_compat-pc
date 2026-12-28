@@ -29,6 +29,7 @@ $sources += Join-Path $PSScriptRoot 'PlayDiagnostics.cs'
 $sources += Join-Path $PSScriptRoot 'MarkerInstaller.cs'
 $sources += Join-Path $PSScriptRoot 'ResourceProfiles.cs'
 $sources += Join-Path $PSScriptRoot 'OverlayLanguageBank.cs'
+$sources += Join-Path $PSScriptRoot 'SubtitleStyle.cs'
 $sources += Join-Path $PSScriptRoot 'ResourceCompatibility.cs'
 $sources += Join-Path $PSScriptRoot 'UiLanguage.cs'
 $sources += Join-Path $PSScriptRoot 'LauncherActions.cs'
@@ -37,13 +38,24 @@ $sources += Join-Path $PSScriptRoot 'ReleaseUi.cs'
 $sources += Join-Path $PSScriptRoot 'LauncherAssemblyInfo.cs'
 $sources += Join-Path $PSScriptRoot 'FlickerWarning.cs'
 $hardwareProfile = Join-Path $PSScriptRoot 'HardwareProfiles.json'
+$defaultOverlayStyle = Join-Path $PSScriptRoot '../../src/ds_overlay_default.json'
 $visualProfile = Join-Path $PSScriptRoot 'DeadSpace-VisualCompat.ini'
 $poster = Join-Path $PSScriptRoot 'assets/DeadSpace-Poster.png'
 $icon = Join-Path $PSScriptRoot 'assets/DeadSpace.ico'
 if (!(Test-Path -LiteralPath $poster)) { throw 'Launcher poster asset is missing.' }
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$icon" "/win32manifest:$PSScriptRoot/Windows.manifest" "/out:$output" "/resource:$PSScriptRoot/graphics-guide.html,Restored.Graphics.html" "/resource:$poster,DeadSpaceBootstrap.DeadSpace-Poster.png" "/resource:$icon,DeadSpaceBootstrap.DeadSpace.ico" "/resource:$visualProfile,DeadSpaceBootstrap.VisualCompat.ini" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll "/resource:$hardwareProfile,DeadSpaceBootstrap.HardwareProfiles.json" $sources
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$icon" "/win32manifest:$PSScriptRoot/Windows.manifest" "/out:$output" "/resource:$PSScriptRoot/graphics-guide.html,Restored.Graphics.html" "/resource:$poster,DeadSpaceBootstrap.DeadSpace-Poster.png" "/resource:$icon,DeadSpaceBootstrap.DeadSpace.ico" "/resource:$visualProfile,DeadSpaceBootstrap.VisualCompat.ini" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll "/resource:$hardwareProfile,DeadSpaceBootstrap.HardwareProfiles.json" "/resource:$defaultOverlayStyle,DeadSpaceBootstrap.DefaultOverlayStyle.json" $sources
 if ($LASTEXITCODE -ne 0) { throw 'Launcher compilation failed.' }
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-VisualCompatibility.ps1') -LauncherPath $output -OutputDirectory (Join-Path $OutputDirectory 'launcher-build-check') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Embedded visual compatibility regression check failed.' }
 if (Test-Path -LiteralPath $quitMarker) { throw 'Legacy quit default was overwritten by build output.' }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-UiLanguage.ps1') -ProgramPath $output
+if ($LASTEXITCODE -ne 0) { throw 'Launcher UI language verification failed.' }
+$checks = Join-Path (Split-Path -Parent $output) 'launcher-build-check'
+$layout = Join-Path $checks 'Test-LauncherLayout.exe'
+& $compiler /nologo /target:exe /platform:x64 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$layout" (Join-Path $PSScriptRoot 'Test-LauncherLayout.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Launcher layout test compilation failed.' }
+foreach ($language in 'en','zh') {
+    & $layout $output $checks $language
+    if ($LASTEXITCODE -ne 0) { throw "Launcher layout verification failed ($language)." }
+}
 Get-FileHash -LiteralPath $output

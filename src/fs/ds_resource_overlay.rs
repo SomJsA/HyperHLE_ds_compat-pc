@@ -132,23 +132,67 @@ fn merge_language_banks(japanese: &[u8], english: &[u8]) -> Option<Vec<u8>> {
 
     let mut strings = japanese_strings.clone(); let mut string_ids = HashMap::<Vec<u8>, u16>::new();
     for (index, value) in strings.iter().enumerate() { string_ids.insert(value.clone(), (index + 1).try_into().ok()?); }
-    let mut records = japanese_data[japanese_list + 8..].to_vec(); let mut names = HashMap::<Vec<u8>, ()>::new();
+    let mut records = japanese_data[japanese_list + 8..].to_vec();
+    // A listed key is not necessarily translated. In the stock JPN_JP bank
+    // string ID 0 is a missing value. A real ID (even for an intentional
+    // empty string) must win over English, and the record must keep its slot.
+    let mut offsets = HashMap::<Vec<u8>, usize>::new();
     for index in 0..japanese_count {
-        let offset = index * 8; let name_id = u16::from_le_bytes(records[offset..offset + 2].try_into().ok()?);
-        if name_id == 0 || name_id as usize > strings.len() { return None; } names.insert(strings[name_id as usize - 1].clone(), ());
+        let offset = index * 8;
+        let name_id = u16::from_le_bytes(records[offset..offset + 2].try_into().ok()?) as usize;
+        let value_id =
+            u16::from_le_bytes(records[offset + 2..offset + 4].try_into().ok()?) as usize;
+        if value_id > strings.len() {
+            return None;
+        }
+        let name = strings.get(name_id.checked_sub(1)?)?.clone();
+        if offsets.insert(name, offset).is_some() {
+            return None;
+        }
     }
+    let mut intern = |text: &[u8]| -> Option<u16> {
+        if let Some(&id) = string_ids.get(text) {
+            return Some(id);
+        }
+        let id = u16::try_from(strings.len() + 1).ok()?;
+        strings.push(text.to_vec());
+        string_ids.insert(text.to_vec(), id);
+        Some(id)
+    };
     for index in 0..english_count {
         let offset = english_list + 8 + index * 8;
-        let name_id = u16::from_le_bytes(english_data[offset..offset + 2].try_into().ok()?);
-        let value_id = u16::from_le_bytes(english_data[offset + 2..offset + 4].try_into().ok()?);
-        if name_id == 0 || value_id == 0 || name_id as usize > english_strings.len() || value_id as usize > english_strings.len() { return None; }
-        let name = english_strings[name_id as usize - 1].clone(); if names.contains_key(&name) { continue; }
-        let value = english_strings[value_id as usize - 1].clone();
-        let merged_name = if let Some(id) = string_ids.get(&name) { *id } else { strings.push(name.clone()); let id: u16 = strings.len().try_into().ok()?; string_ids.insert(name.clone(), id); id };
-        let merged_value = if let Some(id) = string_ids.get(&value) { *id } else { strings.push(value.clone()); let id: u16 = strings.len().try_into().ok()?; string_ids.insert(value.clone(), id); id };
-        records.extend_from_slice(&merged_name.to_le_bytes()); records.extend_from_slice(&merged_value.to_le_bytes()); records.extend_from_slice(&english_data[offset + 4..offset + 8]); names.insert(name, ());
+        let name_id =
+            u16::from_le_bytes(english_data[offset..offset + 2].try_into().ok()?) as usize;
+        let value_id =
+            u16::from_le_bytes(english_data[offset + 2..offset + 4].try_into().ok()?) as usize;
+        let name = english_strings.get(name_id.checked_sub(1)?)?;
+        let value = english_strings.get(value_id.checked_sub(1)?)?;
+        if let Some(&at) = offsets.get(name) {
+            let dest = &mut records[at + 2..at + 4];
+            if dest == [0, 0] {
+                dest.copy_from_slice(&intern(value)?.to_le_bytes());
+            }
+        } else {
+            offsets.insert(name.clone(), records.len());
+            records.extend_from_slice(&intern(name)?.to_le_bytes());
+            records.extend_from_slice(&intern(value)?.to_le_bytes());
+            records.extend_from_slice(&english_data[offset + 4..offset + 8]);
+        }
     }
-    let new_count = names.len(); let mut data = japanese_data.to_vec(); data[japanese_list + 4..japanese_list + 8].copy_from_slice(&(new_count as u32).to_le_bytes()); data.extend_from_slice(&records[japanese_count * 8..]);
+    // 1.3.34 includes BTN_YES only in Japanese. Prefer the exact key when
+    // present; otherwise reuse the resolved YES string without adding a key.
+    if let (Some(&button), Some(&yes)) = (
+        offsets.get(b"BTN_YES".as_slice()),
+        offsets.get(b"YES".as_slice()),
+    ) {
+        if records[button + 2..button + 4] == [0, 0] {
+            records.copy_within(yes + 2..yes + 4, button + 2);
+        }
+    }
+    let new_count = offsets.len();
+    let mut data = japanese_data[..japanese_list + 4].to_vec();
+    data.extend_from_slice(&u32::try_from(new_count).ok()?.to_le_bytes());
+    data.extend_from_slice(&records);
     let new_strings = pack_strings(&strings)?; let mut output = Vec::new(); output.extend_from_slice(&japanese[..8]);
     for (tag, original) in japanese_sections {
         let payload: &[u8] = if &tag == b"DATA" { data.as_slice() } else if &tag == b"STRS" { new_strings.as_slice() } else { original.as_slice() };
@@ -294,6 +338,71 @@ mod tests {
         let data = section_payload(&sections, b"DATA").unwrap(); assert_eq!(u32::from_le_bytes(data[4..8].try_into().unwrap()), 2);
         assert_eq!(u16::from_le_bytes(data[16..18].try_into().unwrap()), 3);
         assert_eq!(u16::from_le_bytes(data[18..20].try_into().unwrap()), 4);
+    }
+
+    #[test]
+    fn japanese_zero_id_inherits_text_without_reordering_or_changing_category() {
+        let jp = test_bank(
+            &[b"TAB_SHOP", b"KEEP", b"original", b"ONLY_JP"],
+            &[(1, 0, 7), (2, 3, 9), (4, 0, 11)],
+        );
+        let en = test_bank(
+            &[b"KEEP", b"skip", b"TAB_SHOP", b"Shop", b"NEW"],
+            &[(1, 2, 5), (3, 4, 6), (5, 4, 10)],
+        );
+        let merged = merge_language_banks(&jp, &en).unwrap();
+        let expected = test_bank(
+            &[
+                b"TAB_SHOP",
+                b"KEEP",
+                b"original",
+                b"ONLY_JP",
+                b"Shop",
+                b"NEW",
+            ],
+            &[(1, 5, 7), (2, 3, 9), (4, 0, 11), (6, 5, 10)],
+        );
+        assert_eq!(merged, expected);
+        assert_eq!(merge_language_banks(&merged, &en), Some(expected));
+    }
+
+    #[test]
+    fn japanese_explicit_empty_string_is_not_a_null_reference() {
+        let jp = test_bank(&[b"EMPTY", b""], &[(1, 2, 3)]);
+        let en = test_bank(&[b"EMPTY", b"keep blank"], &[(1, 2, 9)]);
+        assert_eq!(merge_language_banks(&jp, &en), Some(jp));
+    }
+
+    #[test]
+    fn japanese_invalid_indices_and_duplicate_keys_keep_the_original_bank() {
+        let en = test_bank(&[b"KEY", b"text"], &[(1, 2, 1)]);
+        for invalid in [
+            test_bank(&[b"KEY"], &[(0, 0, 1)]),
+            test_bank(&[b"KEY"], &[(1, 2, 1)]),
+            test_bank(&[b"KEY"], &[(1, 0, 1), (1, 0, 1)]),
+        ] {
+            assert!(merge_language_banks(&invalid, &en).is_none());
+        }
+    }
+
+    #[test]
+    fn japanese_legacy_yes_button_uses_resolved_yes_only_if_still_missing() {
+        let jp = test_bank(&[b"BTN_YES", b"YES"], &[(1, 0, 4), (2, 0, 1)]);
+        let en = test_bank(&[b"YES", b"Yes"], &[(1, 2, 1)]);
+        let filled = test_bank(&[b"BTN_YES", b"YES", b"Yes"], &[(1, 3, 4), (2, 3, 1)]);
+        assert_eq!(merge_language_banks(&jp, &en), Some(filled));
+        let exact = test_bank(
+            &[b"YES", b"Yes", b"BTN_YES", b"Agree"],
+            &[(1, 2, 1), (3, 4, 2)],
+        );
+        let preferred = test_bank(
+            &[b"BTN_YES", b"YES", b"Yes", b"Agree"],
+            &[(1, 4, 4), (2, 3, 1)],
+        );
+        assert_eq!(merge_language_banks(&jp, &exact), Some(preferred));
+        let local = test_bank(&[b"BTN_YES", b"YES", b"local"], &[(1, 0, 4), (2, 3, 1)]);
+        let expected = test_bank(&[b"BTN_YES", b"YES", b"local"], &[(1, 3, 4), (2, 3, 1)]);
+        assert_eq!(merge_language_banks(&local, &en), Some(expected));
     }
 
     fn bundle(bytes: &'static [u8]) -> FsNode {

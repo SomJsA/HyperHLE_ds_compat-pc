@@ -46,6 +46,7 @@ namespace DeadSpaceBootstrap
             }
             bool nativeHudAllowed = nativeGameplay || (resourceProfile != null && resourceProfile.Id == "current");
             info.EnvironmentVariables["TOUCHHLE_DS_NATIVE_HUD"] = nativeHud.Checked && nativeHudAllowed ? "1" : "0";
+            info.EnvironmentVariables["TOUCHHLE_DS_PROMPT_STYLE"] = PromptStyles[promptStyle.SelectedIndex];
             info.EnvironmentVariables["TOUCHHLE_DS_INPUT_MODE"] = inputMode.SelectedIndex == 1
                 ? "keyboard" : inputMode.SelectedIndex == 2 ? "gamepad" : "auto";
             info.EnvironmentVariables["TOUCHHLE_DS_GAMEPAD_BINDINGS"] = ConfigurationFile("DeadSpace-Gamepad.ini");

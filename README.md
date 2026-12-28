@@ -1,11 +1,11 @@
 # DeadSpaceMobile-Restored · Windows x64
 
-[下载安装包 / Downloads](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
+[下载安装包 / Downloads](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases/latest) · [如何获得 `vandal.marker` / Game data guide](如何获得vandal.marker.md) · [报告问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
 
 本项目使用 AI 辅助开发，部分可选高清纹理也使用了 AI 放大。[了解详情](#ai-use)  
 I use AI to help develop this project and upscale some textures in the optional HD packs. [How I use AI](#ai-use)
 
-[R8.8.9「老吴」 / Lao Wu](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases/tag/20261226-r8.8.9) · [源码与构建说明 / Source and build instructions](dev-docs/R8.8.9-SOURCE.md)
+[R8.9.0Q](https://github.com/SomJsA/HyperHLE_ds_compat-pc/releases/tag/20261228-r8.9.0q) · [源码与构建说明 / Source and build instructions](dev-docs/R8.9.0Q-SOURCE.md)
 
 Windows 安装器不含游戏数据。首次安装时，从 Releases 下载 EXE 或 ZIP，任选其一。两者包含同一个安装器。升级前请备份存档，已有资源可留空来源栏。
 
@@ -22,6 +22,18 @@ The Windows installer requires game data. Download either the EXE or the ZIP fro
 旧版 IPA 的测试范围因版本而异。请在反馈中附上 IPA 版本和遇到问题的步骤。
 
 Test coverage varies for older IPAs. Please include the IPA version and steps to reproduce when reporting issues.
+
+## R8.9.0Q · 额外内容 / Extras
+
+在局内交易站打开 **额外内容**。进入 **内购模块** 可分别开关伤害、护甲和信用点模块。进入 **护甲换装** 可穿回已经购买的防护服。默认继承最高已购防护，关闭继承则按穿着的等级减伤。选择「应用」生效，应用前返回可取消。两个页面均可离线使用，无需付费。
+
+Open **Extras** at an in-game store. Under **IAP modules**, toggle Damage, Armor and Credits independently. **Suit wardrobe** lets you wear any suit you already own. Keep your best protection by default, or turn off **Keep best armor stats** to use the protection of the suit you wear. Select **Apply** to save or go back to cancel. Both options work offline and are free.
+
+换装后请等动画结束再离店。外观和护甲继承设置按档案保存在本机。换设备或导入存档后，可在「额外内容 → 护甲换装」重新选择。  
+Wait for the fitting animation to finish before leaving. Suit and armor preferences are saved locally for each profile. After moving or importing a save, you can reselect them in **Extras → Suit wardrobe**.
+
+本版已内置部分 MOD 扩展能力，敬请期待。  
+This release lays the groundwork for future mod support. Stay tuned!
 
 ## HyperHLE 基础项目 / Upstream project
 

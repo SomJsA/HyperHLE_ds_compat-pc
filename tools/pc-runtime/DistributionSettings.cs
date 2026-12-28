@@ -24,10 +24,11 @@ namespace DeadSpaceBootstrap
             MoveRow(input, movement, 324, 58);
             MoveRow(input, input, 365, 278);
             MoveRow(input, input, 410, 324);
+            // Move the combo and its label (459) before collecting shortcuts at 458.
+            MoveRow(input, input, 455, 414);
             MoveRow(input, input, 458, 370);
-            MoveRow(input, input, 501, 414);
-            foreach (Control c in input.Controls) if (c is Label && c.Top == 414) c.Height = 64;
-            FoldSection(input, movement, "高级移动设置", 490);
+            MoveRow(input, input, 501, 458);
+            FoldSection(input, movement, "高级移动设置", LastSettingsBottom(input) + 16);
 
             graphics.VerticalScroll.Enabled = true;
             graphics.VerticalScroll.Visible = true;
@@ -44,6 +45,15 @@ namespace DeadSpaceBootstrap
             foreach (Control c in row) { int delta = c.Top - oldY; target.Controls.Add(c); c.Top = newY + delta; }
         }
 
+        private static int LastSettingsBottom(Panel page)
+        {
+            int bottom = 0;
+            foreach (Control c in page.Controls)
+                if (!Object.Equals(c.Tag, "advanced-content"))
+                    bottom = Math.Max(bottom, c.Bottom - page.AutoScrollPosition.Y);
+            return bottom;
+        }
+
         private static void FoldSection(Panel page, Panel body, string title, int y)
         {
             body.Location = new Point(0, y + 44); body.Visible = false; body.Tag = "advanced-content";
@@ -54,7 +64,10 @@ namespace DeadSpaceBootstrap
             button.Click += delegate {
                 expanded = !expanded; body.Visible = expanded;
                 button.Text = DeadSpaceUi.UiLanguage.Translate((expanded ? "－ " : "＋ ") + title);
-                page.AutoScrollMinSize = new Size(body.Width, (expanded ? body.Bottom : button.Bottom) + button.Height / 2);
+                // A scrolled child's Bottom is viewport-relative. Keep the full content reachable.
+                int bottom = button.Bottom - page.AutoScrollPosition.Y;
+                if (expanded) bottom += body.Height + button.Height / 4;
+                page.AutoScrollMinSize = new Size(body.Width, bottom + button.Height / 2);
             };
             page.Controls.Add(button);
             page.AutoScrollMinSize = new Size(710, y + 52);

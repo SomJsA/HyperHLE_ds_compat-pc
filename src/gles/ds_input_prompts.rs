@@ -183,8 +183,12 @@ pub(crate) fn geometry(viewport_size: (u32, u32)) -> (Vec<f32>, Vec<f32>) {
             row(&icons, 14.0, &|size| layout.bottom_center(10.0, size));
         }
     } else if ui::pause_menu() {
-        row(&[if keyboard { Icon::Escape } else { Icon::Start }], 12.0,
-            &|size| layout.bottom_center(14.0, size));
+        // The host card already lists every resume action. Only draw the
+        // compact fallback when its font was unavailable.
+        if !crate::ds_host_overlay::has_pause_font() {
+            row(&[if keyboard { Icon::Escape } else { Icon::Start }], 9.0,
+                &|size| layout.bottom_center(3.0, size));
+        }
         if let Some(rect) = navigation {
             let icons: Vec<_> = confirm.iter().copied().chain([direction, Icon::Select]).collect();
             row(&icons, 12.0, &|size| layout.action(rect, size));
@@ -248,57 +252,95 @@ fn image(sheet: &'static [u8], size: (u32, u32)) -> Result<Image, String> {
 // Only update the text cells of the extended sheet. Derive sizes from actual
 // glyph ink bounds, leaving two transparent pixels around each sprite.
 fn write_prompt_labels(sheet: &mut Image, language: PromptLanguage) {
-    use rusttype::{point, Font, Scale};
+    use rusttype::Font;
     let bytes: &[u8] = match language {
         PromptLanguage::Ja => include_bytes!("../../touchHLE_fonts/NotoSansJP-Regular.otf"),
         PromptLanguage::Ko => include_bytes!("../../touchHLE_fonts/NotoSansKR-Regular.otf"),
         _ => include_bytes!("../../touchHLE_fonts/LiberationSans-Regular.ttf"),
     };
     let font = Font::try_from_bytes(bytes).expect("bundled prompt font");
-    let stride = sheet.dimensions().0 as usize * 4;
-    let pixels = sheet.pixels_mut();
     for (icon, word) in [Icon::Select, Icon::Press, Icon::Continue].into_iter().zip(language.words()) {
         if language == PromptLanguage::En && !matches!(icon, Icon::Select) {
             continue; // Preserve both original English loading sprites.
         }
-        let [x, y, w, h] = icon.pixels(true).map(|v| v as usize);
-        let start = y * stride + x * 4;
-        for row in 0..h {
-            let at = start + row * stride;
-            pixels[at..at + w * 4].fill(0);
-        }
-        if word.is_empty() { continue; }
-        let mut size = 60.0;
-        while size >= 8.0 {
-            let glyphs: Vec<_> = font.layout(word, Scale::uniform(size), point(0., 0.)).collect();
-            let bounds = glyphs.iter().filter_map(|g| g.pixel_bounding_box()).reduce(|mut a, b| {
-                a.min.x = a.min.x.min(b.min.x);
-                a.min.y = a.min.y.min(b.min.y);
-                a.max.x = a.max.x.max(b.max.x);
-                a.max.y = a.max.y.max(b.max.y);
-                a
-            });
-            let Some(bounds) = bounds else { break };
-            if bounds.width() + 4 > w as i32 || bounds.height() + 4 > h as i32 {
-                size -= 1.;
-                continue;
+        write_cell(sheet, icon.pixels(true), word, &font);
+    }
+}
+
+fn write_playstation_buttons(sheet: &mut Image, english: bool) {
+    let font = rusttype::Font::try_from_bytes(include_bytes!("../../touchHLE_fonts/NotoSansJP-Regular.otf"))
+        .expect("bundled prompt font");
+    write_cell(sheet, Icon::Start.pixels(english), "Options", &font);
+    // The atlas cells are 96px square. A font's multiplication sign is much
+    // smaller than its em square, so draw the two face buttons at cell scale.
+    let stride = sheet.dimensions().0 as usize * 4;
+    let pixels = sheet.pixels_mut();
+    for icon in [Icon::A, Icon::X] {
+        let [left, top, w, h] = icon.pixels(english).map(|v| v as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let dx = (x as f32 + 0.5 - w as f32 / 2.).abs();
+                let dy = (y as f32 + 0.5 - h as f32 / 2.).abs();
+                let radius = dx.hypot(dy);
+                let symbol = match icon {
+                    Icon::A => (dx - dy).abs() <= 3. && dx.max(dy) < 23.,
+                    _ => (dx.max(dy) - 20.).abs() <= 3.,
+                };
+                let rgba = if symbol || (radius - 41.).abs() < 2.5 {
+                    [183, 237, 243, 255]
+                } else if radius < 41. {
+                    [5, 17, 23, 240]
+                } else {
+                    [0; 4]
+                };
+                let offset = (top + y) * stride + (left + x) * 4;
+                pixels[offset..offset + 4].copy_from_slice(&rgba);
             }
-            let dx = (w as i32 - bounds.width()) / 2 - bounds.min.x;
-            let dy = (h as i32 - bounds.height()) / 2 - bounds.min.y;
-            for glyph in glyphs {
-                if let Some(b) = glyph.pixel_bounding_box() {
-                    glyph.draw(|gx, gy, coverage| {
-                        let col = (dx + b.min.x + gx as i32) as usize;
-                        let row = (dy + b.min.y + gy as i32) as usize;
-                        let at = start + row * stride + col * 4;
-                        // GL_ONE expects premultiplied RGBA.
-                        let rgba = [183., 237., 243., 255.].map(|c| (c * coverage).round() as u8);
-                        pixels[at..at + 4].copy_from_slice(&rgba);
-                    });
-                }
-            }
-            break;
         }
+    }
+}
+
+fn write_cell(sheet: &mut Image, bounds: [f32; 4], word: &str, font: &rusttype::Font<'_>) {
+    use rusttype::{point, Scale};
+    let stride = sheet.dimensions().0 as usize * 4;
+    let pixels = sheet.pixels_mut();
+    let [x, y, w, h] = bounds.map(|v| v as usize);
+    let start = y * stride + x * 4;
+    for row in 0..h {
+        let at = start + row * stride;
+        pixels[at..at + w * 4].fill(0);
+    }
+    if word.is_empty() { return; }
+    let mut size = 60.0;
+    while size >= 8.0 {
+        let glyphs: Vec<_> = font.layout(word, Scale::uniform(size), point(0., 0.)).collect();
+        let bounds = glyphs.iter().filter_map(|g| g.pixel_bounding_box()).reduce(|mut a, b| {
+            a.min.x = a.min.x.min(b.min.x);
+            a.min.y = a.min.y.min(b.min.y);
+            a.max.x = a.max.x.max(b.max.x);
+            a.max.y = a.max.y.max(b.max.y);
+            a
+        });
+        let Some(bounds) = bounds else { break };
+        if bounds.width() + 4 > w as i32 || bounds.height() + 4 > h as i32 {
+            size -= 1.;
+            continue;
+        }
+        let dx = (w as i32 - bounds.width()) / 2 - bounds.min.x;
+        let dy = (h as i32 - bounds.height()) / 2 - bounds.min.y;
+        for glyph in glyphs {
+            if let Some(b) = glyph.pixel_bounding_box() {
+                glyph.draw(|gx, gy, coverage| {
+                    let col = (dx + b.min.x + gx as i32) as usize;
+                    let row = (dy + b.min.y + gy as i32) as usize;
+                    let at = start + row * stride + col * 4;
+                    // GL_ONE expects premultiplied RGBA.
+                    let rgba = [183., 237., 243., 255.].map(|c| (c * coverage).round() as u8);
+                    pixels[at..at + 4].copy_from_slice(&rgba);
+                });
+            }
+        }
+        break;
     }
 }
 
@@ -320,6 +362,9 @@ pub(crate) unsafe fn ensure_atlas(gles: &mut dyn GLES, cached: &mut Option<u32>)
     let mut binding = 0;
     if english {
         write_prompt_labels(&mut image, prompt_language());
+    }
+    if ui::prompt_style() == ui::PromptStyle::PlayStation {
+        write_playstation_buttons(&mut image, english);
     }
     let mut unpack = 0;
     gles.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut binding);
@@ -484,6 +529,29 @@ mod tests {
                         assert!(top >= 0.0 && top + size.1 < rect[1]);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn playstation_cells_have_ink_and_leave_keyboard_unchanged() {
+        for english in [false, true] {
+            let (bytes, _) = atlas(english);
+            let mut image = Image::from_bytes(bytes).unwrap();
+            let before = image.pixels().to_vec();
+            write_playstation_buttons(&mut image, english);
+            for icon in [Icon::A, Icon::X, Icon::Start, Icon::E] {
+                let [x, y, w, h] = icon.pixels(english).map(|v| v as usize);
+                let mut changed = false;
+                let mut ink = 0;
+                for row in y..y+h {
+                    let start = (row * 512 + x) * 4;
+                    let range = start..start + 4*w;
+                    changed |= image.pixels()[range.clone()] != before[range.clone()];
+                    ink += image.pixels()[range].chunks_exact(4).filter(|px| px[3] > 0).count();
+                }
+                assert!(ink > 50);
+                assert_eq!(changed, !matches!(icon, Icon::E));
             }
         }
     }

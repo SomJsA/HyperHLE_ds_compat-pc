@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using DeadSpaceUi;
 
 namespace DeadSpaceUninstaller
 {
@@ -23,9 +24,9 @@ namespace DeadSpaceUninstaller
                     return Cleanup(args[1]);
                 string programRoot = FindProgramRoot();
                 DialogResult answer = MessageBox.Show(
-                    "将移除程序文件、桌面与开始菜单快捷方式和卸载登记。\n\n" +
-                    "GameData、Documents 配置和三槽存档不会删除。",
-                    "卸载 DeadSpaceMobile-Restored",
+                    UiLanguage.Translate("将移除程序文件、桌面与开始菜单快捷方式和卸载登记。\n\n" +
+                        "GameData、Documents 配置和三槽存档不会删除。"),
+                    UiLanguage.Translate("卸载 DeadSpaceMobile-Restored"),
                     MessageBoxButtons.OKCancel,
                     MessageBoxIcon.Question);
                 if (answer != DialogResult.OK)
@@ -36,7 +37,7 @@ namespace DeadSpaceUninstaller
             }
             catch (Exception error)
             {
-                MessageBox.Show(error.Message, "卸载失败",
+                MessageBox.Show(error.Message, UiLanguage.Translate("卸载失败"),
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
@@ -60,7 +61,7 @@ namespace DeadSpaceUninstaller
                         return Path.GetFullPath(selected);
                 }
             }
-            throw new InvalidOperationException("无法确定程序安装目录。");
+            throw new InvalidOperationException(UiLanguage.Translate("无法确定程序安装目录。"));
         }
 
         private static void RemoveLinksAndRegistry(string programRoot)

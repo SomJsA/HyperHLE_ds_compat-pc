@@ -36,7 +36,7 @@ namespace DeadSpaceBootstrap
             ForeColor = Ink;
             Controls.Add(new Label { Text = "DeadSpaceMobile-\r\nRestored", Font = new Font("Segoe UI", 13, FontStyle.Bold),
                 ForeColor = Ink, Tag = "sidebar-title", Location = new Point(28, 18), Size = new Size(184, 56) });
-            Controls.Add(new Label { Text = "Windows · R8.8.9", ForeColor = Accent, Tag = "sidebar-subtitle",
+            Controls.Add(new Label { Text = "Windows · R8.9.0Q", ForeColor = Accent, Tag = "sidebar-subtitle",
                 Location = new Point(32, 78), AutoSize = true });
             languageToggle.Tag = "ui-language-toggle";
             languageToggle.Text = DeadSpaceUi.UiLanguage.ToggleCaption;
@@ -87,7 +87,7 @@ namespace DeadSpaceBootstrap
             AddHardwareReviewButton(compatibility);
 
             Heading(graphics, "画质与显示", "分辨率按屏幕独立识别；画质档位调整采样和过滤。", 22, 440);
-            AddComboRow(graphics, "内部渲染", 96, scaleHack, new[] { AutomaticRenderScale, "1x 性能", "2x 平衡", "3x 清晰", "4x 精细（1920×1280）", "5x 手动（2400×1600）", "6x 高画质（2880×1920）", "7x 手动（3360×2240）", "8x 手动（3840×2560）" });
+            AddComboRow(graphics, "基础倍率", 96, scaleHack, new[] { AutomaticRenderScale, "1x 性能", "2x 平衡", "3x 清晰", "4x 精细（1920×1280）", "5x 手动（2400×1600）", "6x 高画质（2880×1920）", "7x 手动（3360×2240）", "8x 手动（3840×2560）" });
             scaleHack.Width = 310;
             AddComboRow(graphics, "输出分辨率", 142, displayResolution,
                 new[] { "跟随内部", "1280 × 720", "1600 × 900", "1920 × 1080", "1920 × 1200", "2560 × 1440", "3840 × 2160" });
@@ -138,9 +138,14 @@ namespace DeadSpaceBootstrap
             aimedWalk.CheckedChanged += delegate { aimedForwardPercent.Enabled = aimedWalk.Checked; };
             AddTextRow(input, "移动摇杆增益", 324, stickGain);
             AddComboRow(input, "输入设备", 365, inputMode, new[] { "自动（键鼠 + 手柄）", "仅键鼠", "仅手柄" });
-            AddComboRow(input, "空格副模式", 410, keyboardAltMode, new[] { "按住空格为副模式", "按空格切换主／副模式" });
+            AddComboRow(input, "按键提示", 410, promptStyle, new[] { "自动跟随输入", "键鼠", "Xbox", "PlayStation" });
+            AddComboRow(input, "空格副模式", 455, keyboardAltMode, new[] { "按住空格为副模式", "按空格切换主／副模式" });
             keyboardAltMode.Width = 322;
             LabelText(input, "举枪步行上限共用于键鼠和手柄；100%为最快步行，小拉保持原幅度。\r\nWASD 移动 · E 交互 · Ctrl 无重力跳跃 · G / B 定位 · Z 快速转身\r\nF 念力 · R 装弹 · X 旋转 · F6 检查点 · F7 画面标记", 30, 501, 680, 66);
+
+            AddComboRow(input, "音频缓冲", 540, audioBuffer, new[] { "稳定（默认，6 块）", "均衡（4 块）", "低延迟（3 块）" });
+            LabelText(input, "缓冲越短，声音响应越快。出现爆音或断续时请切回稳定。", 30, 584, 665, 44);
+            input.AutoScrollMinSize = new Size(710, 690);
 
             Heading(compatibility, "兼容与诊断", "常规游玩保留雾效；实验选项只用于定位问题。", 22, 430);
             BuildFrameDump(compatibility);
@@ -161,6 +166,9 @@ namespace DeadSpaceBootstrap
             AddCheck(compatibility, gpuTextOverlay, 808, "实验：GPU 章节 / 任务 / 字幕（取消勾选恢复 CPU）", false);
 
             AddComboRow(compatibility,"长句字幕",852,subtitleMode,new[]{"整段三行","大字分段"});
+            AddComboRow(compatibility, "高清字幕样式", 896, subtitleStyle, new[] { "当前高清", "仿原版" });
+            subtitleStyle.SelectedIndexChanged += delegate { subtitleMode.Enabled = subtitleStyle.SelectedIndex != 1; };
+            LabelText(compatibility, "仿原版跟随游戏内字幕开关与分行，下次启动游戏时应用。", 30, 936, 630, 26);
 
 
             Heading(library, "游戏文件与存档", "选择游戏文件和存档位置；迁移不会覆盖已有进度。", 22);
@@ -209,7 +217,9 @@ namespace DeadSpaceBootstrap
             graphics.Controls.Add(hdTextLanguage);
             AddCheck(graphics,advancedLighting,196,"高级光影（默认开启）",true);
             BuildResolutionModeOptions(graphics, 248);
-            AddComboRow(graphics, "超采样", 306, supersampling, new[] { "1×（默认）", "1.25×（推荐）", "1.5×", "1.75×", "2×" });
+            AddComboRow(graphics, "内部渲染", 306, supersampling, new[] {
+                "1×（默认）", "1.25×（推荐）", "1.5×", "1.75×", "2×",
+                "固定短边 480 px", "固定短边 540 px", "固定短边 720 px", "固定短边 900 px", "固定短边 1080 px", "固定短边 1440 px" });
             supersampling.Width = 288;
             var graphicsGuide = new Button { Text = "查看画质说明" };
             graphicsGuide.SetBounds(500, 301, 166, 36);

@@ -188,10 +188,9 @@ namespace DeadSpaceBootstrap
         private bool diagnosticExporting;
         private void BuildPlayDiagnostics(Control page)
         {
-            // Keep the existing navigation and advanced grouping. Diagnostics
-            // are visible first; the existing advanced controls remain below.
+            // Follow the final subtitle row, including its translated help text.
             Panel outer=(Panel)page;
-            var diagnosticPanel=new Panel{Location=new Point(0,902),Size=new Size(710,420)};outer.Controls.Add(diagnosticPanel);page=diagnosticPanel;
+            var diagnosticPanel=new Panel{Location=new Point(0,LastSettingsBottom(outer)+20),Size=new Size(710,420)};outer.Controls.Add(diagnosticPanel);page=diagnosticPanel;
             AddCheck(page,playDiagnostics,0,"自动诊断（默认关闭；手动开启=按档位全量采集）",false);
             LabelText(page,"关闭时完全关闭持续诊断、场景追踪和卡顿探针；F7 仍可单次保存问题截图和信息。\r\n开启后按采集档位记录前后时序；不录屏、不记逐键输入、不自动上传。",30,40,670,48);
             problemNote.SetBounds(30,95,385,30);page.Controls.Add(problemNote);
@@ -218,7 +217,7 @@ namespace DeadSpaceBootstrap
             LabelText(page,"采集档位仅用于自动诊断；F7 单次保存不会启用持续采集。",30,304,650,42);
             // Leave room for both wrapped description lines at the system DPI.
             foreach(Control control in page.Controls) if(control.Top>=92) control.Top+=32;
-            int bottom=0;foreach(Control control in outer.Controls)if(!Object.Equals(control.Tag,"advanced-content"))bottom=Math.Max(bottom,control.Bottom);outer.AutoScrollMinSize=new Size(710,bottom+16);
+            outer.AutoScrollMinSize=new Size(710,LastSettingsBottom(outer)+16);
         }
         private static object CopyDiagnosticMap(string basePath,string session,Dictionary<string,object> manifest)
         {

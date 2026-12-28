@@ -49,18 +49,55 @@ impl Stamp {
     }
 }
 
+/// One invocation of the frame cap. These durations are nested in to_swap_ns.
+/// A late arrival happens *before* sleep, a late wake requires an actual sleep.
+#[derive(Default)]
+struct Pacing {
+    requested: Duration,
+    slept: Duration,
+    wake_late: Duration,
+    arrived_late: Duration,
+}
+
+impl Pacing {
+    fn observe(start: Instant, target: Instant, woke: Option<Instant>) -> Self {
+        Self {
+            requested: if woke.is_some() {
+                target.saturating_duration_since(start)
+            } else {
+                Duration::ZERO
+            },
+            slept: woke
+                .map(|v| v.saturating_duration_since(start))
+                .unwrap_or_default(),
+            wake_late: woke
+                .map(|v| v.saturating_duration_since(target))
+                .unwrap_or_default(),
+            arrived_late: start.saturating_duration_since(target),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Period {
     last: Option<(u64, Stamp)>,
     present: Option<(u64, Stamp)>,
     poll_time: Duration,
     polls: u32,
+    pacing: Pacing,
+    guest: Pacing,
+    host: Pacing,
+    host_count: u32,
 }
 
 struct Row {
     frame: u64,
     stamps: [Stamp; 4],
     polls: u32,
+    pacing: Pacing,
+    guest: Pacing,
+    host: Pacing,
+    host_count: u32,
     poll_time: Duration,
 }
 
@@ -85,6 +122,10 @@ impl Period {
             frame,
             stamps: [prev, present, start, end],
             polls: old.polls,
+            pacing: old.pacing,
+            guest: old.guest,
+            host: old.host,
+            host_count: old.host_count,
             poll_time: old.poll_time,
         })
     }
@@ -101,7 +142,7 @@ impl Journal {
         let path = std::env::var_os("TOUCHHLE_DS_FRAME_PHASES").unwrap_or_default();
         let file = OpenOptions::new().write(true).create_new(true).open(path)?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
-        writeln!(writer, "frame,to_present_ns,to_swap_ns,swap_ns,polls,poll_ns,to_present_cycles,to_swap_cycles,swap_cycles,cpu_prev,cpu_present,cpu_submit,cpu_end")?;
+        writeln!(writer, "frame,to_present_ns,to_swap_ns,swap_ns,polls,poll_ns,to_present_cycles,to_swap_cycles,swap_cycles,cpu_prev,cpu_present,cpu_submit,cpu_end,cap_request_ns,cap_actual_ns,cap_wake_late_ns,cap_arrival_late_ns,guest_request_ns,guest_yield_ns,guest_late_ns,guest_arrival_late_ns,host_sleeps,host_request_ns,host_slept_ns,host_wake_late_ns")?;
         writer.flush()?;
         Ok(Self {
             period: Period::default(),
@@ -114,7 +155,7 @@ impl Journal {
         let [a, b, c, d] = row.stamps;
         writeln!(
             self.writer,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             row.frame,
             (b.when - a.when).as_nanos(),
             (c.when - b.when).as_nanos(),
@@ -127,7 +168,19 @@ impl Journal {
             a.processor,
             b.processor,
             c.processor,
-            d.processor
+            d.processor,
+            row.pacing.requested.as_nanos(),
+            row.pacing.slept.as_nanos(),
+            row.pacing.wake_late.as_nanos(),
+            row.pacing.arrived_late.as_nanos(),
+            row.guest.requested.as_nanos(),
+            row.guest.slept.as_nanos(),
+            row.guest.wake_late.as_nanos(),
+            row.guest.arrived_late.as_nanos(),
+            row.host_count,
+            row.host.requested.as_nanos(),
+            row.host.slept.as_nanos(),
+            row.host.wake_late.as_nanos()
         )?;
         self.left -= 1;
         if self.left % 256 == 0 {
@@ -186,6 +239,65 @@ impl Drop for Poll {
     }
 }
 
+#[inline]
+pub(crate) fn pacing(start: Instant, target: Instant, slept: bool) {
+    if !enabled() {
+        return;
+    }
+    let observed = Pacing::observe(start, target, slept.then(Instant::now));
+    JOURNAL.with(|slot| {
+        if let Some(j) = slot.borrow_mut().as_mut() {
+            j.period.pacing = observed;
+        }
+    });
+}
+
+/// The normal CLI limiter yields a guest thread *after* its swap. Its
+/// elapsed time includes running other guest threads. The next CSV row
+/// covers that interval. Ignore nested presentation across the yield.
+#[inline]
+pub(crate) fn guest_pacing(frame: u64, start: Instant, target: Instant, yielded: bool) {
+    if !enabled() {
+        return;
+    }
+    let observed = Pacing::observe(start, target, yielded.then(Instant::now));
+    JOURNAL.with(|slot| {
+        if let Some(j) = slot.borrow_mut().as_mut() {
+            if j.period.last.is_some_and(|(id, _)| id == frame) {
+                j.period.guest = observed;
+            }
+        }
+    });
+}
+
+/// A real OS sleep for the guest scheduler. This can overlap guest_yield_ns.
+#[inline]
+pub(crate) fn host_sleep_start() -> Option<Instant> {
+    enabled().then(Instant::now)
+}
+
+pub(crate) fn host_sleep_end(start: Instant, delay: Duration) {
+    let end = Instant::now();
+    JOURNAL.with(|slot| {
+        if let Some(j) = slot.borrow_mut().as_mut() {
+            j.period
+                .add_host_sleep(delay, end.saturating_duration_since(start));
+        }
+    });
+}
+
+impl Period {
+    fn add_host_sleep(&mut self, delay: Duration, elapsed: Duration) {
+        self.host_count = self.host_count.saturating_add(1);
+        self.host.requested = self.host.requested.saturating_add(delay);
+        self.host.slept = self.host.slept.saturating_add(elapsed);
+        self.host.wake_late = self
+            .host
+            .wake_late
+            .saturating_add(elapsed.saturating_sub(delay));
+    }
+}
+
 pub(super) fn before_swap(now: Instant) -> impl FnOnce(Source, u64, Instant) {
     let start = enabled().then(|| Stamp::capture(now));
     move |source, frame, end| {
@@ -211,6 +323,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pacing_separates_late_arrival_late_wakeup_and_skipped_sleep() {
+        let base = Instant::now();
+        let delta = Duration::from_millis(10);
+        let cap = base + delta;
+        let p = Pacing::observe(base, cap, Some(cap + delta));
+        assert_eq!(
+            (p.requested, p.slept, p.wake_late, p.arrived_late),
+            (delta, delta * 2, delta, Duration::ZERO)
+        );
+        let p = Pacing::observe(cap + delta, cap, None);
+        assert_eq!(p.arrived_late, delta);
+        assert!(p.slept.is_zero() && p.wake_late.is_zero() && p.requested.is_zero());
+        let p = Pacing::observe(cap - Duration::from_micros(50), cap, None);
+        assert!(p.requested.is_zero() && p.slept.is_zero() && p.arrived_late.is_zero());
+    }
+
+    #[test]
+    fn nested_host_sleep_keeps_individual_late_wakes_and_resets() {
+        let mut p = Period::default();
+        let d = Duration::from_millis(3);
+        p.add_host_sleep(d, d * 2);
+        p.add_host_sleep(d, Duration::ZERO);
+        assert_eq!(p.host_count, 2);
+        assert_eq!(p.host.requested, d * 2);
+        assert_eq!(p.host.slept, d * 2);
+        assert_eq!(p.host.wake_late, d);
+        let _ = std::mem::take(&mut p);
+        assert_eq!(p.host_count, 0);
+        assert!(p.host.wake_late.is_zero());
+    }
+
+    #[test]
     fn only_pair_consecutive_guest_returns_and_do_not_add_nested_poll() {
         let start = Instant::now();
         let at = |t| Stamp {
@@ -223,6 +367,9 @@ mod tests {
             w.present = Some((f, at(10 * f + 1)));
             w.poll_time = Duration::from_nanos(4);
             w.polls = 1;
+            if f == 2 || f == 6 {
+                w.pacing.slept = Duration::from_nanos(1);
+            }
             let source = if f == 3 {
                 Source::Synthetic
             } else {
@@ -244,6 +391,7 @@ mod tests {
                 );
                 assert_eq!(row.poll_time.as_nanos(), 4);
                 assert_eq!(row.polls, 1);
+                assert_eq!(row.pacing.slept.as_nanos(), u128::from(f == 2));
             }
         }
     }

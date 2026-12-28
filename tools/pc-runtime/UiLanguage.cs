@@ -38,8 +38,12 @@ namespace DeadSpaceUi
 
     { "\u8ddf\u968f\u8f93\u51fa\u753b\u5e45\uff08\u771f\u753b\u5e45\uff09", "Follow output aspect (true aspect)" },
                 {"输出分辨率", "Output Resolution"}, {"窗口模式", "Window Mode"}, {"帧率上限", "FPS Limit"}, {"超分算法", "Upscaler"}, {"语言", "Language"},
-            {"鼠标捕获", "Mouse Capture"}, {"输入设备", "Input Device"}, {"兼容与诊断", "Compatibility & Diagnostics"},
+            {"鼠标捕获", "Mouse Capture"}, {"输入设备", "Input Device"}, {"按键提示", "Button Prompts"},
+            {"自动跟随输入", "Follow input automatically"}, {"键鼠", "Keyboard + Mouse"}, {"兼容与诊断", "Compatibility & Diagnostics"},
             {"纹理上传同步", "Texture Upload Sync"}, {"长句字幕", "Long Subtitle"}, {"存档位置", "Save Location"},
+            {"高清字幕样式", "HD Subtitle Style"}, {"当前高清", "Current HD"}, {"仿原版", "Classic-inspired"},
+            {"仿原版跟随游戏内字幕开关与分行，下次启动游戏时应用。", "Classic follows the in-game subtitle toggle and line breaks. Applies on the next launch."},
+            {"高清字幕样式准备失败。", "Could not prepare the HD subtitle style."},
             {"恢复默认", "Restore Defaults"}, {"撤销", "Undo"}, {"应用", "Apply"}, {"启动游戏 →", "Launch Game →"}, {"启动游戏  →", "Launch Game →"}, {"停止游戏", "Stop Game"},
             {"选择 IPA / APK", "Choose IPA / APK"}, {"选择游戏资源", "Choose Game Resource"}, {"选择 Dead Space IPA", "Choose Dead Space IPA"},
             {"启动自检", "Startup Review"}, {"进入游戏", "Enter Game"}, {"已安装游戏数据", "Installed Game Data"},
@@ -61,6 +65,23 @@ namespace DeadSpaceUi
             {"导出三槽位 ZIP", "Export Three-Slot ZIP"}, {"导入 ZIP 并恢复三槽位", "Import ZIP and Restore Slots"},
             {"选择安装位置和资源后，点击开始安装。", "Choose locations and resources, then click Install."}
             ,{"分辨率按屏幕独立识别；画质档位调整采样和过滤。", "Resolution is detected independently; quality presets adjust sampling and filtering."}
+            ,{"基础倍率", "Base Scale"}
+            ,{"卸载 DeadSpaceMobile-Restored", "Uninstall DeadSpaceMobile-Restored"}
+            ,{"卸载失败", "Uninstall failed"}
+            ,{"无法确定程序安装目录。", "Could not locate the installation folder."}
+            ,{"将移除程序文件、桌面与开始菜单快捷方式和卸载登记。\n\nGameData、Documents 配置和三槽存档不会删除。", "Remove program files, desktop and Start menu shortcuts, and the uninstall entry?\n\nGameData, settings in Documents and all three save slots will be kept."}
+            ,{"音频缓冲", "Audio Buffer"}
+            ,{"稳定（默认，6 块）", "Stable (default, 6 blocks)"}
+            ,{"均衡（4 块）", "Balanced (4 blocks)"}
+            ,{"低延迟（3 块）", "Low latency (3 blocks)"}
+            ,{"缓冲越短，声音响应越快。出现爆音或断续时请切回稳定。", "A shorter buffer can reduce lag. Choose Stable if audio crackles or cuts out."}
+            ,{"手柄陀螺仪微调（仅瞄准时，需要支持陀螺仪的手柄）", "Gyro fine aiming (while aiming, supported controllers only)"}
+            ,{"固定短边 480 px", "Short edge 480 px"}
+            ,{"固定短边 540 px", "Short edge 540 px"}
+            ,{"固定短边 720 px", "Short edge 720 px"}
+            ,{"固定短边 900 px", "Short edge 900 px"}
+            ,{"固定短边 1080 px", "Short edge 1080 px"}
+            ,{"固定短边 1440 px", "Short edge 1440 px"}
             ,{"超采样", "Supersampling"}, {"1×（默认）", "1× (default)"}, {"1.25×（推荐）", "1.25× (recommended)"}
             ,{"查看画质说明", "Graphics guide"}, {"多重采样抗锯齿", "MSAA"}, {"各向异性过滤", "Anisotropic Filtering"}
             ,{"追加 CAS 锐化（可独立于 FSR1 使用）", "Add CAS sharpening (independent of FSR1)"}
